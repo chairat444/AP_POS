@@ -17,7 +17,10 @@ import type {
   CashBookEntryRecord,
   CashBookKind,
   CashBookMonthReport,
+  CashReconcileDayReport,
+  CashReconcileMonthReport,
   UpsertCashBookEntryDto,
+  UpsertCashReconcileDto,
 } from "./cash-book.types";
 
 /** ค่าแรง ปอ: 500 ก่อนกลางเดือน 8 แล้วเป็น 800 */
@@ -89,6 +92,62 @@ function isBangkokWeekday(day: string) {
 
 function isBangkokSunday(day: string) {
   return bangkokWeekday(day) === 0;
+}
+
+/** รายการยอดยกมาในสมุด (สุทธิค้างยกมาต้นเดือน) — ไม่นับเป็นยืมใหม่ */
+function isLoanCarryDescription(description: string | null | undefined) {
+  const d = String(description ?? "").trim();
+  return /ยกมา/.test(d);
+}
+
+/** ชื่อคนจากข้อความยืม/คืน เช่น ยืมแอ๊ด · คืนเจ้าของ (ปอ) — ไม่ใช้กับยอดยกมา */
+function loanPersonFromDescription(description: string | null | undefined) {
+  const raw = String(description ?? "").trim();
+  if (!raw || isLoanCarryDescription(raw)) return "ไม่ระบุ";
+
+  const paren = raw.match(/\(([^)]+)\)\s*$/u);
+  if (paren?.[1]?.trim()) return normalizeLoanPerson(paren[1]);
+
+  let rest = raw
+    .replace(/^(ยืม|คืน)\s*/u, "")
+    .replace(/^(จาก|ให้|แก่)\s*/u, "")
+    .replace(/^เจ้าของ\s*/u, "")
+    .replace(/\s*สำรอง\s*จ่าย\s*/gu, " ")
+    .replace(/\([^)]*\)/gu, " ")
+    .trim();
+
+  rest = rest.replace(/[\s·\-–—_/]+/gu, " ").trim();
+  if (!rest) return "ไม่ระบุ";
+  return normalizeLoanPerson(rest);
+}
+
+function normalizeLoanPerson(name: string) {
+  const n = String(name ?? "")
+    .trim()
+    .replace(/^[\s·\-–—_/]+|[\s·\-–—_/]+$/gu, "");
+  if (!n) return "ไม่ระบุ";
+  if (/แ(?:อ|๊)ด|แอด/u.test(n) || /^ad$/i.test(n)) return "แอ๊ด";
+  if (/ปอ/u.test(n)) return "ปอ";
+  return n;
+}
+
+type LoanPersonBucket = {
+  person: string;
+  /** รวม = ค้างยกมาที่คำนวณจากยืม−คืนก่อนหน้า (ไม่ใช่รายการยอดยกมาในสมุด) */
+  loanOpening: number;
+  loanIn: number;
+  loanOut: number;
+  loanDue: number;
+};
+
+function emptyLoanPersonBucket(person: string): LoanPersonBucket {
+  return {
+    person,
+    loanOpening: 0,
+    loanIn: 0,
+    loanOut: 0,
+    loanDue: 0,
+  };
 }
 
 function num(v: unknown, fallback = 0) {
@@ -1158,6 +1217,77 @@ export class CashBookService {
     let governmentSales = 0;
     let loanIn = 0;
     let loanOut = 0;
+    let loanBroughtForward = 0;
+    const loanByPersonMap = new Map<string, LoanPersonBucket>();
+
+    const touchLoanPerson = (personOrDesc: string, asPerson = false) => {
+      const person = asPerson
+        ? personOrDesc
+        : loanPersonFromDescription(personOrDesc);
+      const cur =
+        loanByPersonMap.get(person) ?? emptyLoanPersonBucket(person);
+      loanByPersonMap.set(person, cur);
+      return cur;
+    };
+
+    // รายการยืม/คืนถึงสิ้นเดือนที่ดู — คำนวณรวมต้นเดือน + แตกดูรายวัน
+    const loanDetailRows = await this.database.db
+      .select({
+        entryDate: pg.cashBookEntries.entryDate,
+        direction: pg.cashBookEntries.direction,
+        description: pg.cashBookEntries.description,
+        amount: sql<string>`sum(${pg.cashBookEntries.amount})`,
+      })
+      .from(pg.cashBookEntries)
+      .where(
+        and(
+          isNull(pg.cashBookEntries.deletedAt),
+          eq(pg.cashBookEntries.kind, "loan"),
+          lte(pg.cashBookEntries.entryDate, to),
+        ),
+      )
+      .groupBy(
+        pg.cashBookEntries.entryDate,
+        pg.cashBookEntries.direction,
+        pg.cashBookEntries.description,
+      )
+      .orderBy(asc(pg.cashBookEntries.entryDate));
+
+    type LoanLine = {
+      day: string;
+      person: string;
+      direction: "in" | "out";
+      amount: number;
+      description: string;
+      prior: boolean;
+    };
+    const loanLines: LoanLine[] = [];
+
+    for (const r of loanDetailRows) {
+      const desc = r.description ?? "";
+      if (isLoanCarryDescription(desc)) continue;
+      const amount = Math.round(num(r.amount) * 100) / 100;
+      if (!(amount > 0)) continue;
+      const direction = r.direction === "out" ? "out" : "in";
+      const person = loanPersonFromDescription(desc);
+      const prior = r.entryDate < from;
+      const bucket = touchLoanPerson(person, true);
+      if (prior) {
+        if (direction === "in") bucket.loanOpening += amount;
+        else bucket.loanOpening -= amount;
+      }
+      // แตกดูเฉพาะรายการในเดือน — ของก่อนหน้าอยู่ในคอลัมน์รวมแล้ว ไม่ยัดลงรายการ
+      if (!prior) {
+        loanLines.push({
+          day: r.entryDate,
+          person,
+          direction,
+          amount,
+          description: desc.trim() || (direction === "in" ? "ยืม" : "คืน"),
+          prior: false,
+        });
+      }
+    }
 
     for (const r of rows) {
       const cur = byDay.get(r.entryDate) ?? {
@@ -1224,12 +1354,24 @@ export class CashBookService {
           existing.government = Math.round(existing.government * 100) / 100;
         } else {
           cur.otherIncome += amount;
-          if (r.kind === "loan") loanIn += amount;
-          else bucketOtherIn += amount;
+          if (r.kind === "loan") {
+            // ยอดยกมา = สุทธิต้นเดือนจากสมุด ไม่ใช่ยืมใคร และไม่แยกคน
+            if (isLoanCarryDescription(desc)) {
+              loanBroughtForward += amount;
+            } else {
+              loanIn += amount;
+              touchLoanPerson(desc).loanIn += amount;
+            }
+          } else bucketOtherIn += amount;
         }
       } else {
         cur.expense += amount;
-        if (r.kind === "loan") loanOut += amount;
+        if (r.kind === "loan") {
+          loanOut += amount;
+          if (!isLoanCarryDescription(desc)) {
+            touchLoanPerson(desc).loanOut += amount;
+          }
+        }
         if (key.startsWith("auto:rent:")) {
           bucketRent += amount;
           const bid = r.branchId ?? "unknown";
@@ -1295,6 +1437,43 @@ export class CashBookService {
     const sales = days.reduce((s, d) => s + d.sales, 0);
     const otherIncome = days.reduce((s, d) => s + d.otherIncome, 0);
     const expense = days.reduce((s, d) => s + d.expense, 0);
+
+    // รายการ "ยอดยกมา" ในสมุด — เก็บไว้โชว์แยก ไม่เอามาเป็นค้างยืม
+    loanBroughtForward = Math.round(loanBroughtForward * 100) / 100;
+
+    const loanByPerson = [...loanByPersonMap.values()]
+      .map((p) => {
+        const opening = Math.round(p.loanOpening * 100) / 100;
+        const inn = Math.round(p.loanIn * 100) / 100;
+        const out = Math.round(p.loanOut * 100) / 100;
+        return {
+          person: p.person,
+          loanOpening: opening,
+          loanIn: inn,
+          loanOut: out,
+          loanDue: Math.round((opening + inn - out) * 100) / 100,
+        };
+      })
+      .filter(
+        (p) =>
+          p.loanOpening !== 0 ||
+          p.loanIn !== 0 ||
+          p.loanOut !== 0 ||
+          p.loanDue !== 0,
+      )
+      .sort((a, b) => {
+        if (a.person === "ไม่ระบุ") return 1;
+        if (b.person === "ไม่ระบุ") return -1;
+        return a.person.localeCompare(b.person, "th");
+      });
+
+    const loanOpening =
+      Math.round(
+        loanByPerson.reduce((s, p) => s + p.loanOpening, 0) * 100,
+      ) / 100;
+    const loanDue =
+      Math.round((loanOpening + loanIn - loanOut) * 100) / 100;
+
     return {
       month: m,
       branches: [...branchMap.entries()]
@@ -1325,6 +1504,11 @@ export class CashBookService {
         otherIn: Math.round(bucketOtherIn * 100) / 100,
         loanIn: Math.round(loanIn * 100) / 100,
         loanOut: Math.round(loanOut * 100) / 100,
+        loanBroughtForward,
+        loanOpening,
+        loanDue,
+        loanByPerson,
+        loanLines,
       },
       days,
     };
@@ -1472,5 +1656,741 @@ export class CashBookService {
     if (sourceKey.startsWith("import:")) return false;
     if (sourceKey.startsWith("auto:flex:")) return false;
     return true;
+  }
+
+  private isWageSourceKey(sourceKey: string | null | undefined) {
+    const key = String(sourceKey ?? "");
+    return (
+      key.startsWith("auto:staff:") ||
+      key.startsWith("auto:owner:") ||
+      key.startsWith("auto:flex:ad-wage:")
+    );
+  }
+
+  private isRentSourceKey(sourceKey: string | null | undefined) {
+    return String(sourceKey ?? "").startsWith("auto:rent:");
+  }
+
+  private isCashSaleDesc(desc: string, key: string) {
+    return key.includes(":cash:") || desc === "เงินสด";
+  }
+
+  private isTransferSaleDesc(desc: string, key: string) {
+    return (
+      key.includes(":xfer:") ||
+      desc === "เงินโอน" ||
+      desc.startsWith("เงินโอน")
+    );
+  }
+
+  private isGovSaleDesc(desc: string, key: string) {
+    return (
+      key.includes(":gov:") ||
+      desc === "สวัสดิการ" ||
+      desc.startsWith("เงินสวัสดิการ") ||
+      desc.includes("เงินรัฐ")
+    );
+  }
+
+  private async loadReconcileRow(day: string) {
+    const rows = await this.database.db
+      .select()
+      .from(pg.cashReconciles)
+      .where(
+        and(eq(pg.cashReconciles.day, day), isNull(pg.cashReconciles.deletedAt)),
+      )
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  private parseBranchAmountMap(raw: string | null | undefined) {
+    const out = new Map<string, number>();
+    if (!raw) return out;
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object") return out;
+      for (const [k, v] of Object.entries(parsed)) {
+        const id = String(k || "").trim();
+        const amount = Math.round(num(v) * 100) / 100;
+        if (!id || !(amount >= 0)) continue;
+        out.set(id, amount);
+      }
+    } catch {
+      /* ignore */
+    }
+    return out;
+  }
+
+  private serializeBranchAmountMap(map: Map<string, number>) {
+    const obj: Record<string, number> = {};
+    for (const [id, amount] of map) {
+      if (amount > 0) obj[id] = Math.round(amount * 100) / 100;
+    }
+    return Object.keys(obj).length ? JSON.stringify(obj) : null;
+  }
+
+  private sumBranchAmountMap(map: Map<string, number>) {
+    return (
+      Math.round([...map.values()].reduce((s, n) => s + n, 0) * 100) / 100
+    );
+  }
+
+  private parseBranchAmountRows(
+    rows: Array<{ branchId?: string; amount?: number }> | undefined,
+    branchIds: Set<string>,
+    label: string,
+  ) {
+    const map = new Map<string, number>();
+    if (!Array.isArray(rows)) return map;
+    for (const row of rows) {
+      const branchId = String(row?.branchId ?? "").trim();
+      const amount = Math.round(num(row?.amount) * 100) / 100;
+      if (!branchId || !branchIds.has(branchId)) continue;
+      if (!(amount >= 0) || !Number.isFinite(amount)) {
+        throw new BadRequestException(`${label}ไม่ถูกต้อง`);
+      }
+      if (amount > 0) map.set(branchId, amount);
+    }
+    return map;
+  }
+
+  private branchIdFromSaleKey(sourceKey: string) {
+    // auto:sale:cash:{day}:{branchId}
+    const m = /^auto:sale:(?:cash|xfer|gov):[^:]+:(.+)$/.exec(sourceKey);
+    return m?.[1]?.trim() || null;
+  }
+
+  /**
+   * ข้อเท็จจริงจากรอบวันนั้น (Asia/Bangkok ตาม openedAt)
+   * - closeCash ของกะที่ปิดแล้ว
+   * - staffId ที่เปิดรอบ + สาขาที่เปิด (ปิดแล้วทับเปิดค้าง)
+   */
+  private async loadShiftReconcileFactsForDay(day: string) {
+    const from = new Date(`${day}T00:00:00+07:00`);
+    const to = new Date(`${day}T23:59:59.999+07:00`);
+    const rows = await this.database.db
+      .select({
+        branchId: pg.shifts.branchId,
+        staffId: pg.shifts.staffId,
+        status: pg.shifts.status,
+        closeCash: pg.shifts.closeCash,
+      })
+      .from(pg.shifts)
+      .where(and(gte(pg.shifts.openedAt, from), lte(pg.shifts.openedAt, to)));
+    const byBranch = new Map<string, number>();
+    const staffIds = new Set<string>();
+    const staffBranch = new Map<string, string>();
+    for (const r of rows) {
+      const sid = (r.staffId ?? "").trim();
+      if (sid) {
+        staffIds.add(sid);
+        // กะปิดทับสาขา — ถ้ายังไม่มี หรือรอบนี้ปิดแล้ว
+        if (r.status === "closed" || !staffBranch.has(sid)) {
+          staffBranch.set(sid, r.branchId);
+        }
+      }
+      if (r.status !== "closed" || r.closeCash == null) continue;
+      const amount = Math.round(num(r.closeCash) * 100) / 100;
+      if (!(amount >= 0)) continue;
+      byBranch.set(
+        r.branchId,
+        Math.round(((byBranch.get(r.branchId) ?? 0) + amount) * 100) / 100,
+      );
+    }
+    const total =
+      Math.round([...byBranch.values()].reduce((s, n) => s + n, 0) * 100) /
+      100;
+    return { total, byBranch, staffIds, staffBranch };
+  }
+
+  /**
+   * ค่าแรง+คอมเฉพาะพนักงานที่เปิดรอบ (auto:staff:{day}:{staffId})
+   * แยกสาขาตามรอบที่เปิด
+   */
+  private async loadOpenedStaffWage(
+    day: string,
+    staffIds: Set<string>,
+    staffBranch: Map<string, string>,
+  ) {
+    const byBranch = new Map<string, number>();
+    if (!staffIds.size) return { total: 0, byBranch };
+    const rows = await this.database.db
+      .select({
+        amount: pg.cashBookEntries.amount,
+        sourceKey: pg.cashBookEntries.sourceKey,
+      })
+      .from(pg.cashBookEntries)
+      .where(
+        and(
+          isNull(pg.cashBookEntries.deletedAt),
+          eq(pg.cashBookEntries.entryDate, day),
+          eq(pg.cashBookEntries.direction, "out"),
+          sql`${pg.cashBookEntries.sourceKey} LIKE ${`auto:staff:${day}:%`}`,
+        ),
+      );
+    let total = 0;
+    const prefix = `auto:staff:${day}:`;
+    for (const r of rows) {
+      const key = r.sourceKey ?? "";
+      if (!key.startsWith(prefix)) continue;
+      const staffId = key.slice(prefix.length).trim();
+      if (!staffId || !staffIds.has(staffId)) continue;
+      const amount = Math.round(num(r.amount) * 100) / 100;
+      total += amount;
+      const bid = staffBranch.get(staffId);
+      if (bid) {
+        byBranch.set(
+          bid,
+          Math.round(((byBranch.get(bid) ?? 0) + amount) * 100) / 100,
+        );
+      }
+    }
+    return { total: Math.round(total * 100) / 100, byBranch };
+  }
+
+  /** สรุปตัวเลขระบบสำหรับเทียบเงิน ต้นเดือน → วันนั้น */
+  private async buildReconcileSystem(day: string) {
+    const month = day.slice(0, 7);
+    const monthStart = `${month}-01`;
+    const rows = await this.database.db
+      .select({
+        entryDate: pg.cashBookEntries.entryDate,
+        direction: pg.cashBookEntries.direction,
+        kind: pg.cashBookEntries.kind,
+        branchId: pg.cashBookEntries.branchId,
+        amount: pg.cashBookEntries.amount,
+        description: pg.cashBookEntries.description,
+        sourceKey: pg.cashBookEntries.sourceKey,
+      })
+      .from(pg.cashBookEntries)
+      .where(
+        and(
+          isNull(pg.cashBookEntries.deletedAt),
+          gte(pg.cashBookEntries.entryDate, monthStart),
+          lte(pg.cashBookEntries.entryDate, day),
+        ),
+      );
+
+    let income = 0;
+    let expense = 0;
+    let rentHeld = 0;
+    let rentDay = 0;
+    let cashSales = 0;
+    let transferSales = 0;
+    let governmentSales = 0;
+    let wageTotal = 0;
+    const cashSalesByBranch = new Map<string, number>();
+    const rentDayByBranch = new Map<string, number>();
+
+    for (const r of rows) {
+      const amount = Math.round(num(r.amount) * 100) / 100;
+      const key = r.sourceKey ?? "";
+      const desc = (r.description ?? "").trim();
+      const onDay = r.entryDate === day;
+
+      if (r.direction === "in") {
+        income += amount;
+        if (onDay && r.kind === "sale") {
+          if (this.isGovSaleDesc(desc, key)) governmentSales += amount;
+          else if (this.isTransferSaleDesc(desc, key)) transferSales += amount;
+          else {
+            cashSales += amount;
+            const bid =
+              (r.branchId ?? "").trim() || this.branchIdFromSaleKey(key);
+            if (bid) {
+              cashSalesByBranch.set(
+                bid,
+                Math.round(((cashSalesByBranch.get(bid) ?? 0) + amount) * 100) /
+                  100,
+              );
+            }
+          }
+        }
+      } else {
+        expense += amount;
+        if (this.isRentSourceKey(key)) {
+          rentHeld += amount;
+          if (onDay) {
+            rentDay += amount;
+            const bid =
+              (r.branchId ?? "").trim() ||
+              /^auto:rent:[^:]+:(.+)$/.exec(key)?.[1]?.trim() ||
+              "";
+            if (bid) {
+              rentDayByBranch.set(
+                bid,
+                Math.round(((rentDayByBranch.get(bid) ?? 0) + amount) * 100) /
+                  100,
+              );
+            }
+          }
+        }
+        if (onDay && this.isWageSourceKey(key)) wageTotal += amount;
+      }
+    }
+
+    const runningNet = Math.round((income - expense) * 100) / 100;
+    rentHeld = Math.round(rentHeld * 100) / 100;
+    const systemTarget = Math.round((runningNet + rentHeld) * 100) / 100;
+    cashSales = Math.round(cashSales * 100) / 100;
+    transferSales = Math.round(transferSales * 100) / 100;
+    governmentSales = Math.round(governmentSales * 100) / 100;
+    const receivedTotal =
+      Math.round((cashSales + transferSales + governmentSales) * 100) / 100;
+    wageTotal = Math.round(wageTotal * 100) / 100;
+    rentDay = Math.round(rentDay * 100) / 100;
+
+    return {
+      cashSales,
+      transferSales,
+      governmentSales,
+      receivedTotal,
+      wageTotal,
+      rentDay,
+      rentHeld,
+      runningNet,
+      systemTarget,
+      cashSalesByBranch,
+      rentDayByBranch,
+    };
+  }
+
+  async reconcileDay(dayRaw: string): Promise<CashReconcileDayReport> {
+    const day = dayRaw || bangkokToday();
+    if (!isIsoDay(day)) throw new BadRequestException("วันที่ไม่ถูกต้อง");
+    await this.ensureAutoForDay(day);
+
+    const saved = await this.loadReconcileRow(day);
+    const keptMap = this.parseBranchAmountMap(saved?.staffCashKeptJson);
+    let staffCashKept = Math.round(num(saved?.staffCashKept) * 100) / 100;
+    if (keptMap.size) staffCashKept = this.sumBranchAmountMap(keptMap);
+
+    const floatMap = this.parseBranchAmountMap(saved?.floatOutsideJson);
+    let floatOutside = Math.round(num(saved?.floatOutside) * 100) / 100;
+    if (floatMap.size) floatOutside = this.sumBranchAmountMap(floatMap);
+
+    const rentKept = Math.round(num(saved?.rentKept) * 100) / 100;
+    const otherKept = Math.round(num(saved?.otherKept) * 100) / 100;
+
+    const countedCash = Math.round(num(saved?.countedCash) * 100) / 100;
+    const countedTransfer =
+      Math.round(num(saved?.countedTransfer) * 100) / 100;
+    const system = await this.buildReconcileSystem(day);
+    const branches = await this.activeBranches();
+    const shiftFacts = await this.loadShiftReconcileFactsForDay(day);
+    const wageOpenedStaff = await this.loadOpenedStaffWage(
+      day,
+      shiftFacts.staffIds,
+      shiftFacts.staffBranch,
+    );
+    const closeCashCountedByBranch = branches.map((b) => ({
+      branchId: b.id,
+      branchName: b.name,
+      amount: Math.round((shiftFacts.byBranch.get(b.id) ?? 0) * 100) / 100,
+    }));
+    const wageByBranch = branches.map((b) => ({
+      branchId: b.id,
+      branchName: b.name,
+      amount: Math.round((wageOpenedStaff.byBranch.get(b.id) ?? 0) * 100) / 100,
+    }));
+
+    const staffCashKeptByBranch = branches.map((b) => ({
+      branchId: b.id,
+      branchName: b.name,
+      amount: Math.round((keptMap.get(b.id) ?? 0) * 100) / 100,
+      cashSales:
+        Math.round((shiftFacts.byBranch.get(b.id) ?? 0) * 100) / 100,
+    }));
+    const floatOutsideByBranch = branches.map((b) => ({
+      branchId: b.id,
+      branchName: b.name,
+      amount: Math.round((floatMap.get(b.id) ?? 0) * 100) / 100,
+    }));
+
+    // ข้อ 1: นับปิดรอบ − ค่าแรงคอม(คนเปิดรอบ) − เงินเก็บไว้ — แยกสาขา
+    // ไม่ใช้ countedCash ของหน้าเทียบเงิน — นั่นคือยอดเงินจริงในมือ
+    const expectedFloatByBranch = branches.map((b) => {
+      const close = shiftFacts.byBranch.get(b.id) ?? 0;
+      const wage = wageOpenedStaff.byBranch.get(b.id) ?? 0;
+      const kept = keptMap.get(b.id) ?? 0;
+      return {
+        branchId: b.id,
+        branchName: b.name,
+        closeCash: Math.round(close * 100) / 100,
+        wage: Math.round(wage * 100) / 100,
+        kept: Math.round(kept * 100) / 100,
+        amount: Math.round((close - wage - kept) * 100) / 100,
+      };
+    });
+    const expectedFloat =
+      Math.round(
+        expectedFloatByBranch.reduce((s, r) => s + r.amount, 0) * 100,
+      ) / 100;
+    // กองแลกเหรียญนอก ≠ ทอนวันถัดไป — ไม่เทียบกัน
+    const floatVariance = 0;
+    const rentVariance =
+      Math.round((rentKept - system.rentHeld) * 100) / 100;
+    const physicalTotal =
+      Math.round(
+        (countedCash +
+          countedTransfer +
+          floatOutside +
+          rentKept +
+          otherKept) *
+          100,
+      ) / 100;
+    const variance =
+      Math.round((physicalTotal - system.systemTarget) * 100) / 100;
+
+    const {
+      cashSalesByBranch: _byBranch,
+      rentDayByBranch: _rentBy,
+      ...systemOut
+    } = system;
+
+    return {
+      day,
+      input: {
+        staffCashKept,
+        staffCashKeptByBranch,
+        countedCash,
+        countedTransfer,
+        floatOutside,
+        floatOutsideByBranch,
+        rentKept,
+        otherKept,
+        note: saved?.note ?? null,
+        saved: Boolean(saved),
+        updatedAt: saved?.updatedAt
+          ? new Date(saved.updatedAt).toISOString()
+          : null,
+      },
+      system: {
+        ...systemOut,
+        wageTotal: wageOpenedStaff.total,
+        wageByBranch,
+        closeCashCounted: shiftFacts.total,
+        closeCashCountedByBranch,
+      },
+      expectedFloat,
+      expectedFloatByBranch,
+      floatVariance,
+      rentVariance,
+      physicalTotal,
+      variance,
+    };
+  }
+
+  async reconcileMonth(monthRaw: string): Promise<CashReconcileMonthReport> {
+    const month = monthRaw || bangkokToday().slice(0, 7);
+    if (!isIsoMonth(month)) throw new BadRequestException("เดือนไม่ถูกต้อง");
+    // ไม่ sync ออโต้ทั้งเดือนที่นี่ — ใช้ข้อมูลสมุดที่มีอยู่แล้ว (กันช้า/502)
+    // วันเดียวไป sync ที่ reconcileDay
+
+    const from = `${month}-01`;
+    const to = `${month}-${String(daysInMonth(month)).padStart(2, "0")}`;
+    const today = bangkokToday();
+    const lastDay = today.startsWith(month) && today < to ? today : to;
+
+    const savedRows = await this.database.db
+      .select()
+      .from(pg.cashReconciles)
+      .where(
+        and(
+          isNull(pg.cashReconciles.deletedAt),
+          gte(pg.cashReconciles.day, from),
+          lte(pg.cashReconciles.day, to),
+        ),
+      );
+    const savedMap = new Map(savedRows.map((r) => [r.day, r]));
+
+    const shiftRows = await this.database.db
+      .select({
+        openedAt: pg.shifts.openedAt,
+        staffId: pg.shifts.staffId,
+        status: pg.shifts.status,
+        closeCash: pg.shifts.closeCash,
+      })
+      .from(pg.shifts)
+      .where(
+        and(
+          gte(pg.shifts.openedAt, new Date(`${from}T00:00:00+07:00`)),
+          lte(pg.shifts.openedAt, new Date(`${to}T23:59:59.999+07:00`)),
+        ),
+      );
+    const closeCashByDay = new Map<string, number>();
+    const openedStaffByDay = new Map<string, Set<string>>();
+    const dayFmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    for (const r of shiftRows) {
+      const d = dayFmt.format(r.openedAt);
+      const sid = (r.staffId ?? "").trim();
+      if (sid) {
+        const set = openedStaffByDay.get(d) ?? new Set<string>();
+        set.add(sid);
+        openedStaffByDay.set(d, set);
+      }
+      if (r.status !== "closed" || r.closeCash == null) continue;
+      const amount = Math.round(num(r.closeCash) * 100) / 100;
+      if (!(amount >= 0)) continue;
+      closeCashByDay.set(
+        d,
+        Math.round(((closeCashByDay.get(d) ?? 0) + amount) * 100) / 100,
+      );
+    }
+
+    const bookRows = await this.database.db
+      .select({
+        entryDate: pg.cashBookEntries.entryDate,
+        direction: pg.cashBookEntries.direction,
+        kind: pg.cashBookEntries.kind,
+        amount: pg.cashBookEntries.amount,
+        description: pg.cashBookEntries.description,
+        sourceKey: pg.cashBookEntries.sourceKey,
+      })
+      .from(pg.cashBookEntries)
+      .where(
+        and(
+          isNull(pg.cashBookEntries.deletedAt),
+          gte(pg.cashBookEntries.entryDate, from),
+          lte(pg.cashBookEntries.entryDate, lastDay),
+        ),
+      )
+      .orderBy(asc(pg.cashBookEntries.entryDate));
+
+    type DaySys = {
+      cashSales: number;
+      rentDay: number;
+      income: number;
+      expense: number;
+      rentHeld: number;
+    };
+    const byDay = new Map<string, DaySys>();
+    /** ค่าแรง+คอมแยกวัน+พนักงาน จาก auto:staff */
+    const staffWageByDay = new Map<string, Map<string, number>>();
+    const touch = (d: string) => {
+      const cur = byDay.get(d) ?? {
+        cashSales: 0,
+        rentDay: 0,
+        income: 0,
+        expense: 0,
+        rentHeld: 0,
+      };
+      byDay.set(d, cur);
+      return cur;
+    };
+
+    for (const r of bookRows) {
+      const amount = Math.round(num(r.amount) * 100) / 100;
+      const key = r.sourceKey ?? "";
+      const desc = (r.description ?? "").trim();
+      const cur = touch(r.entryDate);
+      if (r.direction === "in") {
+        cur.income += amount;
+        if (r.kind === "sale") {
+          if (
+            this.isGovSaleDesc(desc, key) ||
+            this.isTransferSaleDesc(desc, key)
+          ) {
+            /* ไม่นับในสูตรเงินทอน */
+          } else {
+            cur.cashSales += amount;
+          }
+        }
+      } else {
+        cur.expense += amount;
+        if (this.isRentSourceKey(key)) cur.rentDay += amount;
+        const staffWage = /^auto:staff:([^:]+):(.+)$/.exec(key);
+        if (staffWage) {
+          const wageDay = staffWage[1]!;
+          const staffId = staffWage[2]!.trim();
+          if (staffId) {
+            const m = staffWageByDay.get(wageDay) ?? new Map<string, number>();
+            m.set(
+              staffId,
+              Math.round(((m.get(staffId) ?? 0) + amount) * 100) / 100,
+            );
+            staffWageByDay.set(wageDay, m);
+          }
+        }
+      }
+    }
+
+    const days: CashReconcileMonthReport["days"] = [];
+    const end = Number(lastDay.slice(8, 10));
+    let runIncome = 0;
+    let runExpense = 0;
+    let runRent = 0;
+    for (let d = 1; d <= end; d++) {
+      const day = `${month}-${String(d).padStart(2, "0")}`;
+      const cur = byDay.get(day);
+      if (cur) {
+        runIncome += cur.income;
+        runExpense += cur.expense;
+        runRent += cur.rentDay;
+      }
+      const runningNet = Math.round((runIncome - runExpense) * 100) / 100;
+      const rentHeld = Math.round(runRent * 100) / 100;
+      const systemTarget = Math.round((runningNet + rentHeld) * 100) / 100;
+      const openedStaff = openedStaffByDay.get(day) ?? new Set<string>();
+      const wageMap = staffWageByDay.get(day) ?? new Map<string, number>();
+      let wageTotal = 0;
+      for (const sid of openedStaff) {
+        wageTotal += wageMap.get(sid) ?? 0;
+      }
+      wageTotal = Math.round(wageTotal * 100) / 100;
+      const saved = savedMap.get(day);
+      const keptMap = this.parseBranchAmountMap(saved?.staffCashKeptJson);
+      let staffCashKept = Math.round(num(saved?.staffCashKept) * 100) / 100;
+      if (keptMap.size) staffCashKept = this.sumBranchAmountMap(keptMap);
+      const floatMap = this.parseBranchAmountMap(saved?.floatOutsideJson);
+      let floatOutside = Math.round(num(saved?.floatOutside) * 100) / 100;
+      if (floatMap.size) floatOutside = this.sumBranchAmountMap(floatMap);
+      const rentKept = Math.round(num(saved?.rentKept) * 100) / 100;
+      const otherKept = Math.round(num(saved?.otherKept) * 100) / 100;
+      const countedCash = Math.round(num(saved?.countedCash) * 100) / 100;
+      const countedTransfer =
+        Math.round(num(saved?.countedTransfer) * 100) / 100;
+      const physicalTotal =
+        Math.round(
+          (countedCash +
+            countedTransfer +
+            floatOutside +
+            rentKept +
+            otherKept) *
+            100,
+        ) / 100;
+      const closeCashCounted =
+        Math.round((closeCashByDay.get(day) ?? 0) * 100) / 100;
+      const expectedFloat =
+        Math.round((closeCashCounted - wageTotal - staffCashKept) * 100) /
+        100;
+      const hasCount =
+        Boolean(saved) &&
+        (countedCash > 0 ||
+          countedTransfer > 0 ||
+          floatOutside > 0 ||
+          rentKept > 0 ||
+          otherKept > 0);
+      days.push({
+        day,
+        saved: Boolean(saved),
+        staffCashKept,
+        countedCash,
+        countedTransfer,
+        floatOutside,
+        rentKept,
+        otherKept,
+        physicalTotal,
+        runningNet,
+        rentHeld,
+        systemTarget,
+        expectedFloat,
+        floatVariance: null,
+        rentVariance: hasCount
+          ? Math.round((rentKept - rentHeld) * 100) / 100
+          : null,
+        variance: hasCount
+          ? Math.round((physicalTotal - systemTarget) * 100) / 100
+          : null,
+      });
+    }
+
+    return { month, days: days.reverse() };
+  }
+
+  async upsertReconcile(dto: UpsertCashReconcileDto) {
+    const day = String(dto.day ?? "").trim();
+    if (!isIsoDay(day)) throw new BadRequestException("วันที่ไม่ถูกต้อง");
+
+    const branches = await this.activeBranches();
+    const branchIds = new Set(branches.map((b) => b.id));
+    const keptMap = this.parseBranchAmountRows(
+      dto.staffCashKeptByBranch,
+      branchIds,
+      "จำนวนเงินเก็บไว้",
+    );
+    const floatMap = this.parseBranchAmountRows(
+      dto.floatOutsideByBranch,
+      branchIds,
+      "จำนวนทอน/เหรียญ",
+    );
+    let staffCashKept =
+      keptMap.size > 0
+        ? this.sumBranchAmountMap(keptMap)
+        : Math.round(num(dto.staffCashKept) * 100) / 100;
+    let floatOutside =
+      floatMap.size > 0
+        ? this.sumBranchAmountMap(floatMap)
+        : Math.round(num(dto.floatOutside) * 100) / 100;
+    const rentKept = Math.round(num(dto.rentKept) * 100) / 100;
+    const otherKept = Math.round(num(dto.otherKept) * 100) / 100;
+    const countedCash = Math.round(num(dto.countedCash) * 100) / 100;
+    const countedTransfer = Math.round(num(dto.countedTransfer) * 100) / 100;
+    if (
+      staffCashKept < 0 ||
+      countedCash < 0 ||
+      countedTransfer < 0 ||
+      floatOutside < 0 ||
+      rentKept < 0 ||
+      otherKept < 0 ||
+      !Number.isFinite(staffCashKept) ||
+      !Number.isFinite(countedCash) ||
+      !Number.isFinite(countedTransfer) ||
+      !Number.isFinite(floatOutside) ||
+      !Number.isFinite(rentKept) ||
+      !Number.isFinite(otherKept)
+    ) {
+      throw new BadRequestException("จำนวนเงินไม่ถูกต้อง");
+    }
+    const note =
+      dto.note === undefined || dto.note === null
+        ? null
+        : String(dto.note).trim() || null;
+    const staffCashKeptJson = this.serializeBranchAmountMap(keptMap);
+    const floatOutsideJson = this.serializeBranchAmountMap(floatMap);
+
+    const existing = await this.loadReconcileRow(day);
+    if (existing) {
+      await this.database.db
+        .update(pg.cashReconciles)
+        .set({
+          staffCashKept: String(staffCashKept),
+          staffCashKeptJson,
+          countedCash: String(countedCash),
+          countedTransfer: String(countedTransfer),
+          floatOutside: String(floatOutside),
+          floatOutsideJson,
+          rentKept: String(rentKept),
+          rentKeptJson: null,
+          otherKept: String(otherKept),
+          note,
+          updatedAt: now(),
+          deletedAt: null,
+        })
+        .where(eq(pg.cashReconciles.id, existing.id));
+    } else {
+      await this.database.db.insert(pg.cashReconciles).values({
+        id: `cbr-${randomUUID()}`,
+        day,
+        staffCashKept: String(staffCashKept),
+        staffCashKeptJson,
+        countedCash: String(countedCash),
+        countedTransfer: String(countedTransfer),
+        floatOutside: String(floatOutside),
+        floatOutsideJson,
+        rentKept: String(rentKept),
+        rentKeptJson: null,
+        otherKept: String(otherKept),
+        note,
+        updatedAt: now(),
+        deletedAt: null,
+      });
+    }
+    return this.reconcileDay(day);
   }
 }

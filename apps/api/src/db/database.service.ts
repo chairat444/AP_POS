@@ -374,6 +374,37 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         deleted_at TIMESTAMPTZ
       );
+      CREATE TABLE IF NOT EXISTS cash_reconciles (
+        id TEXT PRIMARY KEY,
+        day TEXT NOT NULL UNIQUE,
+        staff_cash_kept NUMERIC(12,2) NOT NULL DEFAULT 0,
+        staff_cash_kept_json TEXT,
+        counted_cash NUMERIC(12,2) NOT NULL DEFAULT 0,
+        counted_transfer NUMERIC(12,2) NOT NULL DEFAULT 0,
+        float_outside NUMERIC(12,2) NOT NULL DEFAULT 0,
+        float_outside_json TEXT,
+        rent_kept NUMERIC(12,2) NOT NULL DEFAULT 0,
+        rent_kept_json TEXT,
+        other_kept NUMERIC(12,2) NOT NULL DEFAULT 0,
+        note TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        deleted_at TIMESTAMPTZ
+      );
+      ALTER TABLE cash_reconciles
+        ADD COLUMN IF NOT EXISTS staff_cash_kept_json TEXT;
+      ALTER TABLE cash_reconciles
+        ADD COLUMN IF NOT EXISTS float_outside NUMERIC(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE cash_reconciles
+        ADD COLUMN IF NOT EXISTS float_outside_json TEXT;
+      ALTER TABLE cash_reconciles
+        ADD COLUMN IF NOT EXISTS rent_kept NUMERIC(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE cash_reconciles
+        ADD COLUMN IF NOT EXISTS rent_kept_json TEXT;
+      ALTER TABLE cash_reconciles
+        ADD COLUMN IF NOT EXISTS other_kept NUMERIC(12,2) NOT NULL DEFAULT 0;
+      CREATE INDEX IF NOT EXISTS cash_reconciles_day_idx
+        ON cash_reconciles (day)
+        WHERE deleted_at IS NULL;
       ALTER TABLE cash_book_entries ADD COLUMN IF NOT EXISTS source_key TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS cash_book_entries_source_key_uidx
         ON cash_book_entries (source_key)

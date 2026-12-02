@@ -48,6 +48,11 @@ export const ADMIN_MENU_GROUPS: AdminMenuGroup[] = [
     label: "บัญชี / จัดซื้อ",
     items: [
       { key: "cash-book", path: "/cash-book", label: "สมุดรายวัน" },
+      {
+        key: "cash-book.reconcile",
+        path: "/cash-book/reconcile",
+        label: "เทียบเงิน",
+      },
       { key: "expenses", path: "/expenses", label: "ค่าใช้จ่ายหน้าร้าน" },
       {
         key: "expenses.categories",
@@ -134,7 +139,11 @@ export function hasAdminMenu(
   key: string,
 ): boolean {
   if (!menus || menus.includes(ADMIN_MENU_WILDCARD)) return true;
-  return menus.includes(key);
+  if (menus.includes(key)) return true;
+  // เมนูย่อย เช่น cash-book.reconcile ใช้สิทธิ์แม่ cash-book ได้
+  const dot = key.indexOf(".");
+  if (dot > 0) return menus.includes(key.slice(0, dot));
+  return false;
 }
 
 export function menuKeyForAdminPath(path: string): string | null {
@@ -158,7 +167,10 @@ const API_PREFIX_KEYS: Array<{
   { prefix: "/terminals", keys: ["terminals"] },
   { prefix: "/branches", keys: ["branches"] },
   { prefix: "/members", keys: ["members", "members.points"] },
-  { prefix: "/cash-book", keys: ["cash-book"] },
+  {
+    prefix: "/cash-book",
+    keys: ["cash-book", "cash-book.reconcile"],
+  },
   { prefix: "/expense-categories", keys: ["expenses", "expenses.categories"] },
   { prefix: "/expenses", keys: ["expenses", "expenses.categories"] },
   { prefix: "/reports/cashflow", keys: ["reports.cashflow"] },

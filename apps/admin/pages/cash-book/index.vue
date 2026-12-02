@@ -46,6 +46,24 @@ type MonthReport = {
     otherIn?: number;
     loanIn?: number;
     loanOut?: number;
+    loanBroughtForward?: number;
+    loanOpening?: number;
+    loanDue?: number;
+    loanByPerson?: Array<{
+      person: string;
+      loanOpening: number;
+      loanIn: number;
+      loanOut: number;
+      loanDue: number;
+    }>;
+    loanLines?: Array<{
+      day: string;
+      person: string;
+      direction: "in" | "out";
+      amount: number;
+      description: string;
+      prior: boolean;
+    }>;
   };
   days: DaySummary[];
 };
@@ -106,11 +124,46 @@ function syncNarrow() {
 }
 
 /** แถวว่างด้านล่าง — พิมพ์แล้ว Enter */
+type DraftMode = "pay" | "recv" | "borrow" | "repay" | "carry";
 const draft = reactive({
-  direction: "out" as "in" | "out",
+  mode: "pay" as DraftMode,
   description: "",
   amount: "",
 });
+
+function draftDirection(mode: DraftMode): "in" | "out" {
+  return mode === "recv" || mode === "borrow" || mode === "carry"
+    ? "in"
+    : "out";
+}
+
+function draftKind(mode: DraftMode): Entry["kind"] {
+  if (mode === "borrow" || mode === "repay" || mode === "carry") return "loan";
+  if (mode === "recv") return "other";
+  return "expense";
+}
+
+function draftPlaceholder(mode: DraftMode) {
+  if (mode === "carry") return "ยอดยกมา";
+  if (mode === "borrow") return "เช่น ยืมแอ๊ด / ยืมปอ";
+  if (mode === "repay") return "เช่น คืนแอ๊ด / คืนเจ้าของ (ปอ)";
+  if (mode === "recv") return "เช่น เงินเข้าอื่น";
+  return "พิมพ์รายการ…";
+}
+
+function draftFlash(mode: DraftMode) {
+  if (mode === "carry") return "บันทึกยอดยกมาแล้ว";
+  if (mode === "borrow") return "บันทึกยืมแล้ว";
+  if (mode === "repay") return "บันทึกคืนแล้ว";
+  if (mode === "recv") return "บันทึกเงินเข้าแล้ว";
+  return "เพิ่มแล้ว";
+}
+
+function onDraftModeChange() {
+  if (draft.mode === "carry" && !draft.description.trim()) {
+    draft.description = "ยอดยกมา";
+  }
+}
 
 /** แก้แถวเดิมแบบ in-place */
 const editId = ref<string | null>(null);
@@ -313,6 +366,150 @@ function monthOtherIncome() {
   );
 }
 
+function monthLoanIn() {
+  return Math.round(Number(report.value?.buckets?.loanIn ?? 0) * 100) / 100;
+}
+
+function monthLoanOut() {
+  return Math.round(Number(report.value?.buckets?.loanOut ?? 0) * 100) / 100;
+}
+
+function monthLoanBroughtForward() {
+  return (
+    Math.round(Number(report.value?.buckets?.loanBroughtForward ?? 0) * 100) /
+    100
+  );
+}
+
+/** รวม = ค้างจากยืม−คืนก่อนหน้า */
+function monthLoanOpening() {
+  const fromApi = report.value?.buckets?.loanOpening;
+  if (fromApi != null) return Math.round(Number(fromApi) * 100) / 100;
+  return (
+    Math.round(
+      monthLoanByPerson().reduce((s, p) => s + (p.loanOpening || 0), 0) * 100,
+    ) / 100
+  );
+}
+
+/** ค้าง = รวม + ยืม − คืน */
+function monthLoanDue() {
+  const fromApi = report.value?.buckets?.loanDue;
+  if (fromApi != null) return Math.round(Number(fromApi) * 100) / 100;
+  return (
+    Math.round(
+      (monthLoanOpening() + monthLoanIn() - monthLoanOut()) * 100,
+    ) / 100
+  );
+}
+
+function monthHasLoan() {
+  return (
+    monthLoanIn() > 0 ||
+    monthLoanOut() > 0 ||
+    monthLoanOpening() !== 0 ||
+    monthLoanBroughtForward() !== 0 ||
+    monthLoanDue() !== 0
+  );
+}
+
+function monthLoanByPerson() {
+  return report.value?.buckets?.loanByPerson ?? [];
+}
+
+type LoanLine = {
+  day: string;
+  person: string;
+  direction: "in" | "out";
+  amount: number;
+  description: string;
+  prior: boolean;
+};
+
+/** null = พับ · "*" = ทั้งหมด · ชื่อคน = แถวนั้น */
+const loanDetailKey = ref<string | null>(null);
+
+function monthLoanLines(): LoanLine[] {
+  return report.value?.buckets?.loanLines ?? [];
+}
+
+function toggleLoanDetail(key: string) {
+  loanDetailKey.value = loanDetailKey.value === key ? null : key;
+}
+
+function loanDetailLines(key: string): LoanLine[] {
+  const lines = monthLoanLines();
+  if (key === "*") return lines;
+  return lines.filter((l) => l.person === key);
+}
+
+function loanDayLabel(day: string) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return day;
+  return `${Number(m[3])}/${Number(m[2])}`;
+}
+
+function isLoanCarryEntry(e: Entry) {
+  return e.kind === "loan" && /ยกมา/.test((e.description || "").trim());
+}
+
+function loanCarryLines(detail: DayDetail | undefined) {
+  return extraIncomeLines(detail).filter((e) => isLoanCarryEntry(e));
+}
+
+function loanIncomeLines(detail: DayDetail | undefined) {
+  return extraIncomeLines(detail).filter(
+    (e) => e.kind === "loan" && !isLoanCarryEntry(e),
+  );
+}
+
+function otherOnlyIncomeLines(detail: DayDetail | undefined) {
+  return extraIncomeLines(detail).filter((e) => e.kind !== "loan");
+}
+
+function linesTotal(lines: Entry[]) {
+  return Math.round(lines.reduce((s, e) => s + e.amount, 0) * 100) / 100;
+}
+
+type IncomeGroup = {
+  id: "carry" | "loan" | "other";
+  label: string;
+  items: Entry[];
+  total: number;
+};
+
+function incomeGroups(detail: DayDetail | undefined): IncomeGroup[] {
+  const out: IncomeGroup[] = [];
+  const carry = loanCarryLines(detail);
+  if (carry.length) {
+    out.push({
+      id: "carry",
+      label: "ยอดยกมา",
+      items: carry,
+      total: linesTotal(carry),
+    });
+  }
+  const loan = loanIncomeLines(detail);
+  if (loan.length) {
+    out.push({
+      id: "loan",
+      label: "เงินยืม",
+      items: loan,
+      total: linesTotal(loan),
+    });
+  }
+  const other = otherOnlyIncomeLines(detail);
+  if (other.length) {
+    out.push({
+      id: "other",
+      label: "เงินเข้าอื่น",
+      items: other,
+      total: linesTotal(other),
+    });
+  }
+  return out;
+}
+
 /** สุทธิ + ค่าเช่าที่หักในสมุด — ใช้เช็คเงินในมือเทียบระบบ */
 function monthNetPlusRent() {
   if (!report.value) return 0;
@@ -402,6 +599,7 @@ type ExpenseGroupId =
   | "wage"
   | "routine"
   | "rent"
+  | "loan"
   | "other";
 
 type ExpenseGroup = {
@@ -417,6 +615,7 @@ const EXPENSE_GROUP_ORDER: ExpenseGroupId[] = [
   "routine",
   "rent",
   "drawer",
+  "loan",
   "other",
 ];
 
@@ -427,10 +626,12 @@ const EXPENSE_GROUP_LABEL: Record<ExpenseGroupId, string> = {
   wage: "ค่าแรง",
   routine: "ประจำ",
   rent: "ค่าเช่า",
+  loan: "คืนเงินยืม",
   other: "อื่นๆ",
 };
 
 function expenseGroupId(e: Entry): ExpenseGroupId {
+  if (e.kind === "loan") return "loan";
   const key = e.sourceKey ?? "";
   // กรอกเอง (+ ของเก่าที่เคยนำเข้า) → กลุ่มวัตถุดิบ
   if (key.startsWith("import:") || !key) return "goods";
@@ -520,6 +721,12 @@ function lineLabel(e: Entry) {
     const name = d || e.categoryName || "จ่ายจากลิ้นชัก";
     return e.branchName ? `${name} · ${e.branchName}` : name;
   }
+  if (e.kind === "loan") {
+    if (/ยกมา/.test(d)) return d || "ยอดยกมา";
+    const name = d || (e.direction === "in" ? "ยืม" : "คืน");
+    if (/^(ยืม|คืน)\b/.test(name)) return name;
+    return e.direction === "in" ? `ยืม · ${name}` : `คืน · ${name}`;
+  }
   return d || e.categoryName || "รายการ";
 }
 
@@ -545,17 +752,7 @@ function focusDraft(day: string, field: "desc" | "amt" = "desc") {
 function resetDraft() {
   draft.description = "";
   draft.amount = "";
-  // คงทิศทางล่าสุดไว้ ลดสลับไปมา
-}
-
-function inferDraftKind(
-  direction: "in" | "out",
-  description: string,
-): Entry["kind"] {
-  if (direction === "in") return "loan";
-  const d = description.trim();
-  if (/คืน/.test(d) && /(ปอ|เจ้าของ|ยืม)/.test(d)) return "loan";
-  return "expense";
+  // คงโหมดล่าสุดไว้ ลดสลับไปมา
 }
 
 async function loadMonth() {
@@ -623,6 +820,7 @@ async function shiftMonth(delta: number) {
   month.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   expandedDay.value = null;
   editId.value = null;
+  loanDetailKey.value = null;
   dayCache.value = {};
   await loadMonth();
 }
@@ -630,6 +828,7 @@ async function shiftMonth(delta: number) {
 async function applyMonth() {
   expandedDay.value = null;
   editId.value = null;
+  loanDetailKey.value = null;
   dayCache.value = {};
   await loadMonth();
 }
@@ -641,13 +840,14 @@ async function refreshDay(day: string) {
 }
 
 async function addDraft(day: string) {
+  const mode = draft.mode;
   const description = draft.description.trim();
   const amount = parseAmount(draft.amount);
-  if (!description && !(amount > 0)) {
+  if (!description && !(amount > 0) && mode !== "carry") {
     focusDraft(day);
     return;
   }
-  if (!description) {
+  if (!description && mode !== "carry") {
     error.value = "ใส่ชื่อรายการ";
     focusDraft(day, "desc");
     return;
@@ -660,8 +860,10 @@ async function addDraft(day: string) {
   saving.value = true;
   error.value = "";
   try {
-    const kind = inferDraftKind(draft.direction, description);
-    const direction = draft.direction;
+    const direction = draftDirection(mode);
+    const kind = draftKind(mode);
+    const desc =
+      mode === "carry" && !description ? "ยอดยกมา" : description;
     await post("/cash-book", {
       entryDate: day,
       direction,
@@ -669,12 +871,12 @@ async function addDraft(day: string) {
       branchId: null,
       categoryId: null,
       amount,
-      description,
-      note: null,
+      description: desc,
+      note: mode === "carry" ? "สุทธิค้างยกมาต้นเดือน" : null,
     });
     resetDraft();
     closeSuggest();
-    flash(direction === "in" ? "บันทึกเงินเข้าแล้ว" : "เพิ่มแล้ว");
+    flash(draftFlash(mode));
     await Promise.all([refreshDay(day), loadDescriptions()]);
     focusDraft(day);
   } catch (e) {
@@ -1013,20 +1215,11 @@ function toggleBuckets() {
           </span>
         </div>
         <div
-          v-if="monthOtherIncome() > 0"
-          class="cb-kpi cb-kpi--loan"
+          v-if="monthOtherIncome() - monthLoanIn() > 0"
+          class="cb-kpi cb-kpi--in"
         >
-          <span class="cb-kpi__label">เงินยืม/เข้าอื่น</span>
-          <strong>{{ baht(monthOtherIncome()) }}</strong>
-          <span
-            v-if="report.buckets?.loanIn || report.buckets?.loanOut"
-            class="cb-kpi__sub"
-          >
-            ยืมเข้า {{ baht(report.buckets.loanIn || 0) }}
-            <template v-if="(report.buckets.loanOut || 0) > 0">
-              · คืน {{ baht(report.buckets.loanOut || 0) }}
-            </template>
-          </span>
+          <span class="cb-kpi__label">เข้าอื่น</span>
+          <strong>{{ baht(monthOtherIncome() - monthLoanIn()) }}</strong>
         </div>
         <div class="cb-kpi cb-kpi--out">
           <span class="cb-kpi__label">รายจ่าย</span>
@@ -1060,9 +1253,176 @@ function toggleBuckets() {
           <strong>{{ baht(monthNetPlusRent()) }}</strong>
           <span class="cb-kpi__sub"
             >สุทธิ {{ baht(report.summary.net) }} + เช่า
-            {{ baht(report.buckets?.rent || 0) }}</span
+            {{ baht(report.buckets?.rent || 0) }}
+            ·
+            <NuxtLink to="/cash-book/reconcile" class="cb-check-link"
+              >เทียบเงิน</NuxtLink
+            ></span
           >
         </div>
+      </div>
+    </div>
+
+    <div v-if="report && monthHasLoan()" class="ui-card cb-loan-summary">
+      <div class="cb-loan-summary__head">
+        <strong>ยืม–คืน</strong>
+        <span>
+          คลิกแถวดูวันยืม/คืน
+          <template v-if="monthLoanBroughtForward()">
+            · ในสมุดมีรายการยอดยกมา {{ baht(monthLoanBroughtForward()) }}
+          </template>
+        </span>
+      </div>
+      <div class="cb-loan-table-wrap">
+        <table class="cb-loan-table">
+          <thead>
+            <tr>
+              <th></th>
+              <th class="cb-loan-table__num">รวม</th>
+              <th class="cb-loan-table__num">ยืม</th>
+              <th class="cb-loan-table__num">คืน</th>
+              <th class="cb-loan-table__num">ค้าง</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              class="cb-loan-table__total cb-loan-table__row--click"
+              :class="{ 'is-open': loanDetailKey === '*' }"
+              role="button"
+              tabindex="0"
+              @click="toggleLoanDetail('*')"
+              @keydown.enter.prevent="toggleLoanDetail('*')"
+            >
+              <td>
+                <span class="cb-loan-table__chev">{{
+                  loanDetailKey === "*" ? "▾" : "▸"
+                }}</span>
+                ทั้งหมด
+              </td>
+              <td class="cb-loan-table__num">
+                {{ baht(monthLoanOpening()) }}
+              </td>
+              <td class="cb-loan-table__num cb-loan-table__in">
+                {{ baht(monthLoanIn()) }}
+              </td>
+              <td class="cb-loan-table__num cb-loan-table__out">
+                {{ baht(monthLoanOut()) }}
+              </td>
+              <td
+                class="cb-loan-table__num cb-loan-table__due"
+                :class="{ 'is-clear': monthLoanDue() <= 0 }"
+              >
+                {{ baht(monthLoanDue()) }}
+              </td>
+            </tr>
+            <tr v-if="loanDetailKey === '*'" class="cb-loan-table__detail-row">
+              <td colspan="5">
+                <div class="cb-loan-lines">
+                  <div
+                    v-for="(line, i) in loanDetailLines('*')"
+                    :key="`${line.day}-${line.direction}-${line.description}-${i}`"
+                    class="cb-loan-line"
+                    :class="
+                      line.direction === 'in'
+                        ? 'cb-loan-line--in'
+                        : 'cb-loan-line--out'
+                    "
+                  >
+                    <span class="cb-loan-line__day">{{
+                      loanDayLabel(line.day)
+                    }}</span>
+                    <span class="cb-loan-line__who">{{ line.person }}</span>
+                    <span class="cb-loan-line__act">{{
+                      line.direction === "in" ? "ยืม" : "คืน"
+                    }}</span>
+                    <span class="cb-loan-line__desc">{{
+                      line.description
+                    }}</span>
+                    <span class="cb-loan-line__amt">{{
+                      baht(line.amount)
+                    }}</span>
+                  </div>
+                  <p
+                    v-if="!loanDetailLines('*').length"
+                    class="cb-loan-lines__empty"
+                  >
+                    ไม่มียืม/คืนเดือนนี้
+                  </p>
+                </div>
+              </td>
+            </tr>
+            <template v-for="p in monthLoanByPerson()" :key="p.person">
+              <tr
+                class="cb-loan-table__row--click"
+                :class="{ 'is-open': loanDetailKey === p.person }"
+                role="button"
+                tabindex="0"
+                @click="toggleLoanDetail(p.person)"
+                @keydown.enter.prevent="toggleLoanDetail(p.person)"
+              >
+                <td>
+                  <span class="cb-loan-table__chev">{{
+                    loanDetailKey === p.person ? "▾" : "▸"
+                  }}</span>
+                  {{ p.person }}
+                </td>
+                <td class="cb-loan-table__num">
+                  {{ baht(p.loanOpening || 0) }}
+                </td>
+                <td class="cb-loan-table__num cb-loan-table__in">
+                  {{ baht(p.loanIn) }}
+                </td>
+                <td class="cb-loan-table__num cb-loan-table__out">
+                  {{ baht(p.loanOut) }}
+                </td>
+                <td
+                  class="cb-loan-table__num cb-loan-table__due"
+                  :class="{ 'is-clear': p.loanDue <= 0 }"
+                >
+                  {{ baht(p.loanDue) }}
+                </td>
+              </tr>
+              <tr
+                v-if="loanDetailKey === p.person"
+                class="cb-loan-table__detail-row"
+              >
+                <td colspan="5">
+                  <div class="cb-loan-lines">
+                    <div
+                      v-for="(line, i) in loanDetailLines(p.person)"
+                      :key="`${line.day}-${line.direction}-${line.description}-${i}`"
+                      class="cb-loan-line"
+                      :class="
+                        line.direction === 'in'
+                          ? 'cb-loan-line--in'
+                          : 'cb-loan-line--out'
+                      "
+                    >
+                      <span class="cb-loan-line__day">{{
+                        loanDayLabel(line.day)
+                      }}</span>
+                      <span class="cb-loan-line__act">{{
+                        line.direction === "in" ? "ยืม" : "คืน"
+                      }}</span>
+                      <span class="cb-loan-line__desc">{{
+                        line.description
+                      }}</span>
+                      <span class="cb-loan-line__amt">{{
+                        baht(line.amount)
+                      }}</span>
+                    </div>
+                    <p
+                      v-if="!loanDetailLines(p.person).length"
+                      class="cb-loan-lines__empty"
+                    >
+                      ไม่มียืม/คืนเดือนนี้
+                    </p>
+                  </div>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -1120,14 +1480,6 @@ function toggleBuckets() {
             <span class="cb-kpi__sub">เงินรัฐ</span>
           </div>
           <div
-            v-if="(report.buckets.loanIn || 0) > 0"
-            class="cb-kpi cb-kpi--loan"
-          >
-            <span class="cb-kpi__label">เงินยืม</span>
-            <strong>{{ baht(report.buckets.loanIn || 0) }}</strong>
-            <span class="cb-kpi__sub">ยืมเข้า</span>
-          </div>
-          <div
             v-if="(report.buckets.otherIn || 0) > 0"
             class="cb-kpi cb-kpi--in"
           >
@@ -1174,10 +1526,6 @@ function toggleBuckets() {
             <span class="cb-kpi__label">ประจำ</span>
             <strong>{{ baht(report.buckets.routine) }}</strong>
             <span class="cb-kpi__sub">โรงเรียน ฯลฯ</span>
-          </div>
-          <div v-if="(report.buckets.loanOut || 0) > 0" class="cb-kpi">
-            <span class="cb-kpi__label">คืนเงินยืม</span>
-            <strong>{{ baht(report.buckets.loanOut || 0) }}</strong>
           </div>
         </div>
       </div>
@@ -1288,81 +1636,79 @@ function toggleBuckets() {
                 ยังไม่มีรายการจ่าย/เข้าอื่น
               </div>
 
-              <template v-if="extraIncomeLines(dayCache[row.day]).length">
-                <div class="cb-m-group">
-                  <div class="cb-m-group__head">
-                    <span>เงินเข้า</span>
-                    <strong class="cb-sale">{{
-                      baht(extraIncomeTotal(dayCache[row.day]))
-                    }}</strong>
-                  </div>
-                  <div
-                    v-for="e in extraIncomeLines(dayCache[row.day])"
-                    :key="e.id"
-                    class="cb-m-line is-income"
-                  >
-                    <template v-if="editId === e.id">
-                      <input
-                        :id="`cb-edit-desc-${e.id}`"
-                        v-model="edit.description"
-                        class="cb-cell"
-                        lang="th"
-                        inputmode="text"
-                        autocomplete="off"
-                        @input="onDescTyped('edit')"
-                        @keydown="onEditDescKey($event, e.id, row.day)"
-                      />
-                      <input
-                        :id="`cb-edit-amt-${e.id}`"
-                        v-model="edit.amount"
-                        class="cb-cell cb-cell--amt cb-cell--in"
-                        lang="en"
-                        inputmode="decimal"
-                        autocomplete="off"
-                        @input="onAmountTyped('edit')"
-                        @keydown="onEditAmtKey($event, row.day)"
-                      />
-                      <div class="cb-m-line__act">
-                        <button
-                          type="button"
-                          :disabled="saving"
-                          @click="saveEdit(row.day)"
-                        >
-                          บันทึก
-                        </button>
-                        <button type="button" @click="cancelEdit">ยกเลิก</button>
-                      </div>
-                    </template>
-                    <template v-else>
-                      <button
-                        type="button"
-                        class="cb-m-line__name"
-                        :disabled="!canEditEntry(e)"
-                        @click="startEdit(e)"
-                      >
-                        {{ lineLabel(e) }}
-                      </button>
-                      <button
-                        type="button"
-                        class="cb-m-line__amt cb-pay-note__amt--in"
-                        :disabled="!canEditEntry(e)"
-                        @click="startEdit(e)"
-                      >
-                        {{ baht(e.amount) }}
-                      </button>
-                      <span
-                        class="cb-m-line__run cb-sale"
-                      >
-                        {{ baht(expandedRunning?.byId[e.id] ?? 0) }}
-                      </span>
-                      <div v-if="canEditEntry(e)" class="cb-m-line__act">
-                        <button type="button" @click="startEdit(e)">แก้</button>
-                        <button type="button" @click="removeRow(e)">ลบ</button>
-                      </div>
-                    </template>
-                  </div>
+              <div
+                v-for="ig in incomeGroups(dayCache[row.day])"
+                :key="ig.id"
+                class="cb-m-group"
+              >
+                <div class="cb-m-group__head">
+                  <span>{{ ig.label }}</span>
+                  <strong class="cb-sale">{{ baht(ig.total) }}</strong>
                 </div>
-              </template>
+                <div
+                  v-for="e in ig.items"
+                  :key="e.id"
+                  class="cb-m-line is-income"
+                >
+                  <template v-if="editId === e.id">
+                    <input
+                      :id="`cb-edit-desc-${e.id}`"
+                      v-model="edit.description"
+                      class="cb-cell"
+                      lang="th"
+                      inputmode="text"
+                      autocomplete="off"
+                      @input="onDescTyped('edit')"
+                      @keydown="onEditDescKey($event, e.id, row.day)"
+                    />
+                    <input
+                      :id="`cb-edit-amt-${e.id}`"
+                      v-model="edit.amount"
+                      class="cb-cell cb-cell--amt cb-cell--in"
+                      lang="en"
+                      inputmode="decimal"
+                      autocomplete="off"
+                      @input="onAmountTyped('edit')"
+                      @keydown="onEditAmtKey($event, row.day)"
+                    />
+                    <div class="cb-m-line__act">
+                      <button
+                        type="button"
+                        :disabled="saving"
+                        @click="saveEdit(row.day)"
+                      >
+                        บันทึก
+                      </button>
+                      <button type="button" @click="cancelEdit">ยกเลิก</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <button
+                      type="button"
+                      class="cb-m-line__name"
+                      :disabled="!canEditEntry(e)"
+                      @click="startEdit(e)"
+                    >
+                      {{ lineLabel(e) }}
+                    </button>
+                    <button
+                      type="button"
+                      class="cb-m-line__amt cb-pay-note__amt--in"
+                      :disabled="!canEditEntry(e)"
+                      @click="startEdit(e)"
+                    >
+                      {{ baht(e.amount) }}
+                    </button>
+                    <span class="cb-m-line__run cb-sale">
+                      {{ baht(expandedRunning?.byId[e.id] ?? 0) }}
+                    </span>
+                    <div v-if="canEditEntry(e)" class="cb-m-line__act">
+                      <button type="button" @click="startEdit(e)">แก้</button>
+                      <button type="button" @click="removeRow(e)">ลบ</button>
+                    </div>
+                  </template>
+                </div>
+              </div>
 
               <div
                 v-for="g in expenseGroups(dayCache[row.day])"
@@ -1463,15 +1809,23 @@ function toggleBuckets() {
               </div>
 
               <div class="cb-m-draft">
-                <select v-model="draft.direction" class="cb-dir">
-                  <option value="out">จ่าย</option>
-                  <option value="in">รับ</option>
+                <select
+                  v-model="draft.mode"
+                  class="cb-dir"
+                  :class="`cb-dir--${draft.mode}`"
+                  @change="onDraftModeChange"
+                >
+                  <option value="pay">จ่าย</option>
+                  <option value="recv">รับ</option>
+                  <option value="borrow">ยืม</option>
+                  <option value="repay">คืน</option>
+                  <option value="carry">ยกมา</option>
                 </select>
                 <input
                   :id="`cb-draft-desc-${row.day}`"
                   v-model="draft.description"
                   class="cb-cell"
-                  placeholder="ชื่อรายการ"
+                  :placeholder="draftPlaceholder(draft.mode)"
                   lang="th"
                   inputmode="text"
                   autocomplete="off"
@@ -1483,7 +1837,13 @@ function toggleBuckets() {
                   :id="`cb-draft-amt-${row.day}`"
                   v-model="draft.amount"
                   class="cb-cell cb-cell--amt"
-                  :class="{ 'cb-cell--in': draft.direction === 'in' }"
+                  :class="{
+                    'cb-cell--in': draftDirection(draft.mode) === 'in',
+                    'cb-cell--loan':
+                      draft.mode === 'borrow' ||
+                      draft.mode === 'repay' ||
+                      draft.mode === 'carry',
+                  }"
                   placeholder="0"
                   lang="en"
                   inputmode="decimal"
@@ -1606,7 +1966,7 @@ function toggleBuckets() {
                     <div class="cb-pay-note__head">
                       <span>รายวัน · {{ fmtDay(row.day) }}</span>
                       <span class="cb-pay-note__hint"
-                        >เลือก จ่าย/รับ · Enter บันทึก</span
+                        >เลือก จ่าย/รับ/ยืม/คืน/ยกมา · Enter บันทึก</span
                       >
                     </div>
 
@@ -1620,17 +1980,20 @@ function toggleBuckets() {
                         </tr>
                       </thead>
                       <tbody>
-                        <template v-if="extraIncomeLines(dayCache[row.day]).length">
+                        <template
+                          v-for="ig in incomeGroups(dayCache[row.day])"
+                          :key="ig.id"
+                        >
                           <tr class="cb-group-row cb-group-row--in">
-                            <td class="cb-group-row__label">เงินเข้า (นอกยอดขาย)</td>
+                            <td class="cb-group-row__label">{{ ig.label }}</td>
                             <td class="cb-group-row__amt cb-group-row__amt--in">
-                              {{ baht(extraIncomeTotal(dayCache[row.day])) }}
+                              {{ baht(ig.total) }}
                             </td>
                             <td></td>
                             <td></td>
                           </tr>
                           <tr
-                            v-for="e in extraIncomeLines(dayCache[row.day])"
+                            v-for="e in ig.items"
                             :key="e.id"
                             :class="{
                               'is-edit': editId === e.id,
@@ -1872,24 +2235,25 @@ function toggleBuckets() {
                           <td class="cb-pay-note__name">
                             <div class="cb-draft-line">
                               <select
-                                v-model="draft.direction"
+                                v-model="draft.mode"
                                 class="cb-dir"
+                                :class="`cb-dir--${draft.mode}`"
                                 :disabled="saving"
-                                :title="draft.direction === 'in' ? 'เงินเข้า' : 'เงินออก'"
+                                :title="draftPlaceholder(draft.mode)"
+                                @change="onDraftModeChange"
                               >
-                                <option value="out">จ่าย</option>
-                                <option value="in">รับ</option>
+                                <option value="pay">จ่าย</option>
+                                <option value="recv">รับ</option>
+                                <option value="borrow">ยืม</option>
+                                <option value="repay">คืน</option>
+                                <option value="carry">ยกมา</option>
                               </select>
                               <div class="cb-ac cb-ac--grow">
                                 <input
                                   :id="`cb-draft-desc-${row.day}`"
                                   v-model="draft.description"
                                   class="cb-cell"
-                                  :placeholder="
-                                    draft.direction === 'in'
-                                      ? 'เช่น ยืมจากเจ้าของ (ปอ)'
-                                      : 'พิมพ์รายการ…'
-                                  "
+                                  :placeholder="draftPlaceholder(draft.mode)"
                                   lang="th"
                                   inputmode="text"
                                   autocomplete="off"
@@ -1924,7 +2288,13 @@ function toggleBuckets() {
                               :id="`cb-draft-amt-${row.day}`"
                               v-model="draft.amount"
                               class="cb-cell cb-cell--amt"
-                              :class="{ 'cb-cell--in': draft.direction === 'in' }"
+                              :class="{
+                                'cb-cell--in': draftDirection(draft.mode) === 'in',
+                                'cb-cell--loan':
+                                  draft.mode === 'borrow' ||
+                                  draft.mode === 'repay' ||
+                                  draft.mode === 'carry',
+                              }"
                               placeholder="0"
                               lang="en"
                               inputmode="decimal"
@@ -2025,6 +2395,191 @@ function toggleBuckets() {
   padding: 14px 18px;
   margin-bottom: 10px;
 }
+.cb-loan-summary {
+  margin-bottom: 14px;
+  padding: 0.85rem 1rem 1rem;
+  background: linear-gradient(180deg, #eff6ff 0%, #fff 72%);
+  border: 1px solid #bfdbfe;
+}
+
+.cb-loan-summary__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.cb-loan-summary__head strong {
+  font-size: 0.92rem;
+  color: #1e3a8a;
+}
+
+.cb-loan-summary__head span {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.cb-loan-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cb-loan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.cb-loan-table th,
+.cb-loan-table td {
+  padding: 0.45rem 0.35rem;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.88rem;
+}
+
+.cb-loan-table th {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #64748b;
+  text-align: right;
+}
+
+.cb-loan-table th:first-child,
+.cb-loan-table td:first-child {
+  text-align: left;
+  font-weight: 700;
+  color: #1e3a8a;
+  padding-left: 0;
+}
+
+.cb-loan-table__num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cb-loan-table__total td {
+  background: #f8fbff;
+  font-weight: 800;
+}
+
+.cb-loan-table__in {
+  color: #047857;
+}
+
+.cb-loan-table__out {
+  color: #c2410c;
+}
+
+.cb-loan-table__due {
+  color: #1d4ed8;
+  font-weight: 800;
+}
+
+.cb-loan-table__due.is-clear {
+  color: #64748b;
+}
+
+.cb-loan-table__row--click {
+  cursor: pointer;
+}
+
+.cb-loan-table__row--click:hover td {
+  background: #f1f5f9;
+}
+
+.cb-loan-table__row--click.is-open td {
+  background: #eff6ff;
+}
+
+.cb-loan-table__chev {
+  display: inline-block;
+  width: 0.9em;
+  color: #64748b;
+  font-weight: 700;
+}
+
+.cb-loan-table__detail-row td {
+  padding: 0.35rem 0 0.65rem;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.cb-loan-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.cb-loan-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.45rem;
+  align-items: baseline;
+  padding: 0.28rem 0.4rem;
+  border-radius: 0.45rem;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  font-size: 0.8rem;
+}
+
+.cb-loan-line--in {
+  border-color: #bbf7d0;
+}
+
+.cb-loan-line--out {
+  border-color: #fed7aa;
+}
+
+.cb-loan-line__day {
+  font-weight: 700;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.cb-loan-line__who {
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.cb-loan-line__act {
+  font-weight: 700;
+}
+
+.cb-loan-line--in .cb-loan-line__act,
+.cb-loan-line--in .cb-loan-line__amt {
+  color: #047857;
+}
+
+.cb-loan-line--out .cb-loan-line__act,
+.cb-loan-line--out .cb-loan-line__amt {
+  color: #c2410c;
+}
+
+.cb-loan-line__desc {
+  flex: 1 1 6rem;
+  min-width: 0;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cb-loan-line__amt {
+  margin-left: auto;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cb-loan-lines__empty {
+  margin: 0;
+  padding: 0.35rem 0.2rem;
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
 .cb-buckets {
   padding: 0;
   margin-bottom: 14px;
@@ -2189,6 +2744,15 @@ function toggleBuckets() {
 .cb-check-toggle:hover,
 .cb-check-hide:hover {
   color: #047857;
+}
+.cb-check-link {
+  color: #1d4ed8;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.cb-check-link:hover {
+  color: #1e3a8a;
 }
 .cb-check-hide {
   position: absolute;
@@ -2557,9 +3121,28 @@ function toggleBuckets() {
   color: #9a3412;
   cursor: pointer;
 }
+.cb-dir--recv {
+  border-color: #86efac;
+  color: #047857;
+}
+.cb-dir--borrow {
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+.cb-dir--repay {
+  border-color: #fdba74;
+  color: #c2410c;
+}
+.cb-dir--carry {
+  border-color: #cbd5e1;
+  color: #475569;
+}
 .cb-draft-row:has(.cb-dir) .cb-dir:focus {
   outline: none;
   border-color: #f59e0b;
+}
+.cb-cell--loan {
+  color: #1d4ed8;
 }
 .cb-ac--grow {
   flex: 1;
@@ -2920,6 +3503,10 @@ function toggleBuckets() {
   border-top: 1px dashed #fde68a;
 }
 
+.cb-m-draft .cb-dir {
+  min-width: 4.5rem;
+}
+
 .cb-m-draft .cb-cell--amt,
 .cb-m-draft .ui-btn {
   grid-column: 1 / -1;
@@ -2981,6 +3568,24 @@ function toggleBuckets() {
 
   .cb-buckets__peek {
     width: 100%;
+  }
+
+  .cb-loan-summary {
+    padding: 0.75rem 0.85rem 0.9rem;
+  }
+
+  .cb-loan-summary__head {
+    margin-bottom: 0.45rem;
+  }
+
+  .cb-loan-summary__head span {
+    width: 100%;
+  }
+
+  .cb-loan-table th,
+  .cb-loan-table td {
+    padding: 0.4rem 0.25rem;
+    font-size: 0.82rem;
   }
 }
 </style>

@@ -167,6 +167,12 @@ const groups: NavGroup[] = [
     icon: "coin",
     items: [
       { to: "/cash-book", label: "สมุดรายวัน", icon: "coin", menu: "cash-book" },
+      {
+        to: "/cash-book/reconcile",
+        label: "เทียบเงิน",
+        icon: "coin",
+        menu: "cash-book.reconcile",
+      },
       { to: "/expenses", label: "ค่าใช้จ่ายหน้าร้าน", icon: "coin", menu: "expenses" },
       { to: "/expenses/categories", label: "ประเภทค่าใช้จ่ายหน้าร้าน", icon: "tag", menu: "expenses.categories" },
       { to: "/purchases", label: "แผงสรุปซื้อของ", icon: "box", menu: "purchases" },
@@ -235,13 +241,14 @@ const crumb = computed(() => {
 
 function isActive(to: string, exact = false) {
   if (exact || to === "/") return route.path === to;
-  // กัน /members ไฮไลต์ตอนอยู่ /members/points
+  // กัน /members ไฮไลต์ตอนอยู่ /members/points · /cash-book ตอนอยู่ /cash-book/reconcile
   if (
     to === "/products" ||
     to === "/reports" ||
     to === "/members" ||
     to === "/expenses" ||
-    to === "/purchases"
+    to === "/purchases" ||
+    to === "/cash-book"
   ) {
     return route.path === to;
   }

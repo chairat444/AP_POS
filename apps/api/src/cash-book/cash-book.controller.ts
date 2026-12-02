@@ -9,7 +9,10 @@ import {
   Post,
   Query,
 } from "@nestjs/common";
-import type { UpsertCashBookEntryDto } from "./cash-book.types";
+import type {
+  UpsertCashBookEntryDto,
+  UpsertCashReconcileDto,
+} from "./cash-book.types";
 import { CashBookService } from "./cash-book.service";
 
 @Controller("cash-book")
@@ -24,6 +27,22 @@ export class CashBookController {
   @Get("day")
   day(@Query("day") day = "") {
     return this.cashBook.listDay(day);
+  }
+
+  /** เทียบเงินรายวัน — เป้าจากสมุด vs นับจริง */
+  @Get("reconcile")
+  reconcileDay(@Query("day") day = "") {
+    return this.cashBook.reconcileDay(day);
+  }
+
+  @Get("reconcile/month")
+  reconcileMonth(@Query("month") month = "") {
+    return this.cashBook.reconcileMonth(month);
+  }
+
+  @Post("reconcile")
+  upsertReconcile(@Body() body: UpsertCashReconcileDto) {
+    return this.cashBook.upsertReconcile(body);
   }
 
   /** ชื่อรายการจ่ายที่เคยใช้ — สำหรับ autocomplete */

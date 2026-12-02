@@ -404,3 +404,47 @@ export const cashBookEntries = pgTable("cash_book_entries", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
+
+/**
+ * เทียบเงินรายวัน
+ * กรอก: เงินพนักงานเก็บไว้ (จากไลน์) + นับสด/โอนในมือ
+ * ระบบคำนวณ: เงินทอนคาดหวัง · สุทธิสะสม+ค่าเช่า · ส่วนต่าง
+ */
+export const cashReconciles = pgTable("cash_reconciles", {
+  id: text("id").primaryKey(),
+  /** วันที่ (Asia/Bangkok) YYYY-MM-DD */
+  day: text("day").notNull().unique(),
+  /** รวมเงินสดที่พนักงานเก็บไว้ทุกสาขา */
+  staffCashKept: numeric("staff_cash_kept", { precision: 12, scale: 2 })
+    .notNull()
+    .default("0"),
+  /** เงินเก็บไว้แยกสาขา JSON: { [branchId]: amount } */
+  staffCashKeptJson: text("staff_cash_kept_json"),
+  /** นับเงินสดในมือ (รวมค่าเช่าที่ถือไว้ถ้าอยู่ในกองสด) */
+  countedCash: numeric("counted_cash", { precision: 12, scale: 2 })
+    .notNull()
+    .default("0"),
+  /** นับเงินโอนในมือ */
+  countedTransfer: numeric("counted_transfer", { precision: 12, scale: 2 })
+    .notNull()
+    .default("0"),
+  /** รวมเงินทอน/เหรียญนอกลิ้นชักทุกสาขา */
+  floatOutside: numeric("float_outside", { precision: 12, scale: 2 })
+    .notNull()
+    .default("0"),
+  /** ทอน/เหรียญแยกสาขา JSON: { [branchId]: amount } */
+  floatOutsideJson: text("float_outside_json"),
+  /** รวมค่าเช่าที่เก็บไว้ในมือ */
+  rentKept: numeric("rent_kept", { precision: 12, scale: 2 })
+    .notNull()
+    .default("0"),
+  /** ค่าเช่าที่เก็บแยกสาขา JSON: { [branchId]: amount } */
+  rentKeptJson: text("rent_kept_json"),
+  /** เงินอื่นๆ ที่ถือไว้ (ไม่แยกสาขา) */
+  otherKept: numeric("other_kept", { precision: 12, scale: 2 })
+    .notNull()
+    .default("0"),
+  note: text("note"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+});
