@@ -377,49 +377,35 @@ onMounted(() => {
     <p v-if="pending && !report" class="rc-muted">กำลังโหลด…</p>
 
     <template v-if="report">
+      <!-- ① เก็บไว้ → ทอนวันถัดไป -->
       <section class="ui-card rc-card">
         <div class="rc-card__title">
           <strong>① เก็บไว้จากไลน์</strong>
           <span>{{ dayLabel(report.day) }}</span>
         </div>
+        <p class="rc-hint">
+          กรอกเฉพาะช่อง<strong>เก็บไว้</strong> — คอลัมน์อื่นมาจากระบบ
+        </p>
 
-        <div class="rc-formula">
-          <div class="rc-formula__part">
-            <span>นับปิดรอบ</span>
-            <b class="is-in">{{ baht(previewCashReceived) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">−</i>
-          <div class="rc-formula__part">
-            <span>ค่าแรง</span>
-            <b class="is-out">{{ baht(report.system.wageTotal) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">−</i>
-          <div class="rc-formula__part">
-            <span>เก็บไว้</span>
-            <b>{{ baht(previewKeptTotal) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">=</i>
-          <div class="rc-formula__part rc-formula__part--result">
-            <span>ทอนวันถัดไป</span>
-            <b class="is-focus">{{ baht(previewExpectedFloat) }}</b>
-          </div>
-        </div>
-
-        <p class="rc-hint">กรอกเงินเก็บไว้แต่ละสาขา (จากไลน์) → เห็นทอนวันถัดไป</p>
-        <div class="rc-branch-ton">
+        <!-- มือถือ: การ์ดแนวตั้ง -->
+        <div class="rc-m-list">
           <div
             v-for="b in previewExpectedFloatByBranch"
-            :key="b.branchId"
-            class="rc-branch-ton__item"
+            :key="`m-kept-${b.branchId}`"
+            class="rc-m-card"
           >
-            <div class="rc-branch-ton__head">
+            <div class="rc-m-card__head">
               <strong>{{ shortBranch(b.branchName) }}</strong>
-              <b class="is-focus">ทอน {{ baht(b.amount) }}</b>
+              <span class="is-focus">ทอน {{ baht(b.amount) }}</span>
             </div>
-            <label class="rc-row">
-              <div class="rc-row__label"><strong>เก็บไว้</strong></div>
+            <p class="rc-m-card__meta">
+              นับ {{ baht(b.closeCash) }} − ค่าแรง
+              <span class="is-out">{{ baht(b.wage) }}</span>
+            </p>
+            <label class="rc-m-field">
+              <span>เก็บไว้</span>
               <input
-                class="ui-input"
+                class="ui-input rc-sheet__input"
                 inputmode="decimal"
                 enterkeyhint="next"
                 placeholder="0"
@@ -431,26 +417,93 @@ onMounted(() => {
                 "
               />
             </label>
-            <p class="rc-branch-ton__meta">
-              นับ {{ baht(b.closeCash) }} − ค่าแรง {{ baht(b.wage) }} − เก็บ
-              {{ baht(b.kept) }}
-            </p>
+          </div>
+          <div class="rc-m-total">
+            <div>
+              <span>รวมเก็บไว้</span>
+              <b>{{ baht(previewKeptTotal) }}</b>
+            </div>
+            <div>
+              <span>รวมทอนวันถัดไป</span>
+              <b class="is-focus">{{ baht(previewExpectedFloat) }}</b>
+            </div>
           </div>
         </div>
+
+        <!-- เดสก์ท็อป: ตาราง -->
+        <div class="rc-sheet-wrap rc-desktop">
+          <table class="rc-sheet">
+            <thead>
+              <tr>
+                <th class="rc-sheet__item">สาขา</th>
+                <th class="num">นับปิดรอบ</th>
+                <th class="num">ค่าแรง</th>
+                <th class="num rc-sheet__input-col">เก็บไว้</th>
+                <th class="num">ทอนวันถัดไป</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="b in previewExpectedFloatByBranch" :key="b.branchId">
+                <td class="rc-sheet__item">
+                  <strong>{{ shortBranch(b.branchName) }}</strong>
+                </td>
+                <td class="num is-sys">{{ baht(b.closeCash) }}</td>
+                <td class="num is-sys is-out">{{ baht(b.wage) }}</td>
+                <td class="num rc-sheet__input-col">
+                  <input
+                    class="ui-input rc-sheet__input"
+                    inputmode="decimal"
+                    enterkeyhint="next"
+                    placeholder="0"
+                    aria-label="เก็บไว้ {{ shortBranch(b.branchName) }}"
+                    :value="form.keptByBranch[b.branchId] ?? ''"
+                    @input="
+                      form.keptByBranch[b.branchId] = sanitizeAmountInput(
+                        ($event.target as HTMLInputElement).value,
+                      )
+                    "
+                  />
+                </td>
+                <td class="num is-focus">{{ baht(b.amount) }}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td class="rc-sheet__item"><strong>รวม</strong></td>
+                <td class="num is-sys">{{ baht(previewCashReceived) }}</td>
+                <td class="num is-sys is-out">
+                  {{ baht(report.system.wageTotal) }}
+                </td>
+                <td class="num rc-sheet__input-col">
+                  <strong>{{ baht(previewKeptTotal) }}</strong>
+                </td>
+                <td class="num is-focus">
+                  <strong>{{ baht(previewExpectedFloat) }}</strong>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p class="rc-caption">
+          ทอนวันถัดไป = นับปิดรอบ − ค่าแรง − เก็บไว้
+        </p>
       </section>
 
+      <!-- ② นับเงินในมือ -->
       <section class="ui-card rc-card">
         <div class="rc-card__title">
-          <strong>② เงินในมือ</strong>
+          <strong>② นับเงินในมือ</strong>
+          <span class="rc-badge">กรอก</span>
         </div>
+        <p class="rc-hint">กรอกยอดถือไว้จริงทุกช่องด้านล่าง</p>
 
-        <p class="rc-hint">กรอกยอดถือไว้จริง</p>
-        <div class="rc-rows rc-rows--2">
-          <label class="rc-row">
-            <div class="rc-row__label"><strong>เงินสดในมือ</strong></div>
+        <!-- มือถือ: ช่องกรอกเต็มความกว้าง -->
+        <div class="rc-m-list">
+          <label class="rc-m-field">
+            <span>เงินสดในมือ</span>
             <input
               v-model="form.countedCash"
-              class="ui-input"
+              class="ui-input rc-sheet__input"
               inputmode="decimal"
               enterkeyhint="next"
               placeholder="0"
@@ -461,11 +514,11 @@ onMounted(() => {
               "
             />
           </label>
-          <label class="rc-row">
-            <div class="rc-row__label"><strong>เงินโอนในมือ</strong></div>
+          <label class="rc-m-field">
+            <span>เงินโอนในมือ</span>
             <input
               v-model="form.countedTransfer"
-              class="ui-input"
+              class="ui-input rc-sheet__input"
               inputmode="decimal"
               enterkeyhint="next"
               placeholder="0"
@@ -476,14 +529,16 @@ onMounted(() => {
               "
             />
           </label>
-          <label class="rc-row">
-            <div class="rc-row__label">
-              <strong>ค่าเช่าที่เก็บ</strong>
-              <span>สมุด {{ baht(report.system.rentHeld) }}</span>
-            </div>
+          <label class="rc-m-field">
+            <span
+              >ค่าเช่าที่เก็บ
+              <i class="rc-m-field__hint"
+                >สมุด {{ baht(report.system.rentHeld) }}</i
+              ></span
+            >
             <input
               v-model="form.rentKept"
-              class="ui-input"
+              class="ui-input rc-sheet__input"
               inputmode="decimal"
               enterkeyhint="next"
               placeholder="0"
@@ -494,11 +549,11 @@ onMounted(() => {
               "
             />
           </label>
-          <label class="rc-row">
-            <div class="rc-row__label"><strong>อื่นๆ</strong></div>
+          <label class="rc-m-field">
+            <span>อื่นๆ ที่ถือไว้</span>
             <input
               v-model="form.otherKept"
-              class="ui-input"
+              class="ui-input rc-sheet__input"
               inputmode="decimal"
               enterkeyhint="next"
               placeholder="0"
@@ -509,22 +564,15 @@ onMounted(() => {
               "
             />
           </label>
-        </div>
-
-        <p class="rc-hint rc-hint--gap">
-          กองแลกเหรียญ (ให้สาขาแลกไปทอน)
-        </p>
-        <div class="rc-rows">
+          <p class="rc-m-group">กองแลกเหรียญ (แยกสาขา)</p>
           <label
             v-for="b in report.input.floatOutsideByBranch"
-            :key="`float-${b.branchId}`"
-            class="rc-row"
+            :key="`m-float-${b.branchId}`"
+            class="rc-m-field"
           >
-            <div class="rc-row__label">
-              <strong>{{ shortBranch(b.branchName) }}</strong>
-            </div>
+            <span>{{ shortBranch(b.branchName) }}</span>
             <input
-              class="ui-input"
+              class="ui-input rc-sheet__input"
               inputmode="decimal"
               enterkeyhint="next"
               placeholder="0"
@@ -536,44 +584,139 @@ onMounted(() => {
               "
             />
           </label>
+          <div class="rc-m-total">
+            <div>
+              <span>นับรวม</span>
+              <b class="is-focus">{{ baht(previewPhysical) }}</b>
+            </div>
+          </div>
         </div>
 
-        <div class="rc-formula rc-formula--stack">
-          <div class="rc-formula__part">
-            <span>สด</span>
-            <b>{{ baht(parseAmount(form.countedCash)) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">+</i>
-          <div class="rc-formula__part">
-            <span>โอน</span>
-            <b>{{ baht(parseAmount(form.countedTransfer)) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">+</i>
-          <div class="rc-formula__part">
-            <span>กองเหรียญ</span>
-            <b>{{ baht(previewFloatOutside) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">+</i>
-          <div class="rc-formula__part">
-            <span>เช่า</span>
-            <b>{{ baht(previewRentKept) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">+</i>
-          <div class="rc-formula__part">
-            <span>อื่นๆ</span>
-            <b>{{ baht(previewOtherKept) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">=</i>
-          <div class="rc-formula__part rc-formula__part--result">
-            <span>นับรวม</span>
-            <b class="is-focus">{{ baht(previewPhysical) }}</b>
-          </div>
+        <!-- เดสก์ท็อป: ตาราง -->
+        <div class="rc-sheet-wrap rc-desktop">
+          <table class="rc-sheet rc-sheet--ledger">
+            <thead>
+              <tr>
+                <th class="rc-sheet__item">รายการ</th>
+                <th class="num rc-sheet__input-col">จำนวนเงิน</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="rc-sheet__item">เงินสดในมือ</td>
+                <td class="num rc-sheet__input-col">
+                  <input
+                    v-model="form.countedCash"
+                    class="ui-input rc-sheet__input"
+                    inputmode="decimal"
+                    enterkeyhint="next"
+                    placeholder="0"
+                    @input="
+                      form.countedCash = sanitizeAmountInput(
+                        ($event.target as HTMLInputElement).value,
+                      )
+                    "
+                  />
+                </td>
+              </tr>
+              <tr>
+                <td class="rc-sheet__item">เงินโอนในมือ</td>
+                <td class="num rc-sheet__input-col">
+                  <input
+                    v-model="form.countedTransfer"
+                    class="ui-input rc-sheet__input"
+                    inputmode="decimal"
+                    enterkeyhint="next"
+                    placeholder="0"
+                    @input="
+                      form.countedTransfer = sanitizeAmountInput(
+                        ($event.target as HTMLInputElement).value,
+                      )
+                    "
+                  />
+                </td>
+              </tr>
+              <tr>
+                <td class="rc-sheet__item">
+                  ค่าเช่าที่เก็บ
+                  <span class="rc-sub"
+                    >สมุด {{ baht(report.system.rentHeld) }}</span
+                  >
+                </td>
+                <td class="num rc-sheet__input-col">
+                  <input
+                    v-model="form.rentKept"
+                    class="ui-input rc-sheet__input"
+                    inputmode="decimal"
+                    enterkeyhint="next"
+                    placeholder="0"
+                    @input="
+                      form.rentKept = sanitizeAmountInput(
+                        ($event.target as HTMLInputElement).value,
+                      )
+                    "
+                  />
+                </td>
+              </tr>
+              <tr>
+                <td class="rc-sheet__item">อื่นๆ ที่ถือไว้</td>
+                <td class="num rc-sheet__input-col">
+                  <input
+                    v-model="form.otherKept"
+                    class="ui-input rc-sheet__input"
+                    inputmode="decimal"
+                    enterkeyhint="next"
+                    placeholder="0"
+                    @input="
+                      form.otherKept = sanitizeAmountInput(
+                        ($event.target as HTMLInputElement).value,
+                      )
+                    "
+                  />
+                </td>
+              </tr>
+              <tr class="rc-sheet__group">
+                <td colspan="2">กองแลกเหรียญ (แยกสาขา)</td>
+              </tr>
+              <tr
+                v-for="b in report.input.floatOutsideByBranch"
+                :key="`float-${b.branchId}`"
+              >
+                <td class="rc-sheet__item rc-sheet__item--indent">
+                  {{ shortBranch(b.branchName) }}
+                </td>
+                <td class="num rc-sheet__input-col">
+                  <input
+                    class="ui-input rc-sheet__input"
+                    inputmode="decimal"
+                    enterkeyhint="next"
+                    placeholder="0"
+                    :aria-label="`กองเหรียญ ${shortBranch(b.branchName)}`"
+                    :value="form.floatByBranch[b.branchId] ?? ''"
+                    @input="
+                      form.floatByBranch[b.branchId] = sanitizeAmountInput(
+                        ($event.target as HTMLInputElement).value,
+                      )
+                    "
+                  />
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td class="rc-sheet__item"><strong>นับรวม</strong></td>
+                <td class="num is-focus">
+                  <strong>{{ baht(previewPhysical) }}</strong>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
         </div>
         <p
           v-if="Math.abs(previewRentVariance) >= 0.005"
-          class="rc-hint rc-hint--warn"
+          class="rc-caption rc-caption--warn"
         >
-          ต่างเช่า
+          ต่างค่าเช่า
           <b
             :class="{
               'is-ok': previewRentVariance > 0,
@@ -581,58 +724,97 @@ onMounted(() => {
             }"
             >{{ baht(previewRentVariance) }}</b
           >
-          (เก็บ {{ baht(previewRentKept) }} · สมุด
+          (เก็บ {{ baht(previewRentKept) }} − สมุด
           {{ baht(report.system.rentHeld) }})
         </p>
       </section>
 
+      <!-- ③ เทียบระบบ -->
       <section class="ui-card rc-card">
         <div class="rc-card__title">
-          <strong>③ เทียบระบบ</strong>
+          <strong>③ เทียบกับระบบ</strong>
+          <span class="rc-badge rc-badge--sys">คำนวณอัตโนมัติ</span>
         </div>
 
-        <div class="rc-formula">
-          <div class="rc-formula__part">
-            <span>สุทธิสะสม</span>
-            <b>{{ baht(report.system.runningNet) }}</b>
+        <div class="rc-m-list">
+          <div class="rc-m-kv">
+            <span>สุทธิสะสมในสมุด</span>
+            <b class="is-sys">{{ baht(report.system.runningNet) }}</b>
           </div>
-          <i class="rc-formula__op" aria-hidden="true">+</i>
-          <div class="rc-formula__part">
-            <span>ค่าเช่าถือไว้</span>
-            <b>{{ baht(report.system.rentHeld) }}</b>
+          <div class="rc-m-kv">
+            <span>+ ค่าเช่าถือไว้ (สมุด)</span>
+            <b class="is-sys">{{ baht(report.system.rentHeld) }}</b>
           </div>
-          <i class="rc-formula__op" aria-hidden="true">=</i>
-          <div class="rc-formula__part">
+          <div class="rc-m-kv rc-m-kv--sub">
             <span>เป้าในระบบ</span>
             <b>{{ baht(report.system.systemTarget) }}</b>
           </div>
-        </div>
-
-        <div class="rc-formula">
-          <div class="rc-formula__part">
-            <span>นับรวม</span>
-            <b>{{ baht(previewPhysical) }}</b>
+          <div class="rc-m-kv">
+            <span>นับรวม (จากข้อ ②)</span>
+            <b class="is-focus">{{ baht(previewPhysical) }}</b>
           </div>
-          <i class="rc-formula__op" aria-hidden="true">−</i>
-          <div class="rc-formula__part">
-            <span>เป้า</span>
-            <b>{{ baht(report.system.systemTarget) }}</b>
-          </div>
-          <i class="rc-formula__op" aria-hidden="true">=</i>
-          <div class="rc-formula__part rc-formula__part--result">
-            <span>ส่วนต่าง</span>
-            <b
-              :class="{
-                'is-ok': Math.abs(previewVariance) < 0.005,
-                'is-bad': Math.abs(previewVariance) >= 0.005,
-              }"
-              >{{ baht(previewVariance) }}</b
-            >
+          <div class="rc-m-total">
+            <div>
+              <span>ส่วนต่าง</span>
+              <b
+                :class="{
+                  'is-ok': Math.abs(previewVariance) < 0.005,
+                  'is-bad': Math.abs(previewVariance) >= 0.005,
+                }"
+                >{{ baht(previewVariance) }}</b
+              >
+            </div>
           </div>
         </div>
 
-        <label class="rc-row rc-row--note">
-          <div class="rc-row__label"><strong>หมายเหตุ</strong></div>
+        <div class="rc-sheet-wrap rc-desktop">
+          <table class="rc-sheet rc-sheet--ledger">
+            <thead>
+              <tr>
+                <th class="rc-sheet__item">รายการ</th>
+                <th class="num">จำนวนเงิน</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="rc-sheet__item">สุทธิสะสมในสมุด</td>
+                <td class="num is-sys">{{ baht(report.system.runningNet) }}</td>
+              </tr>
+              <tr>
+                <td class="rc-sheet__item">+ ค่าเช่าถือไว้ (สมุด)</td>
+                <td class="num is-sys">{{ baht(report.system.rentHeld) }}</td>
+              </tr>
+              <tr class="rc-sheet__subtotal">
+                <td class="rc-sheet__item"><strong>เป้าในระบบ</strong></td>
+                <td class="num">
+                  <strong>{{ baht(report.system.systemTarget) }}</strong>
+                </td>
+              </tr>
+              <tr>
+                <td class="rc-sheet__item">นับรวม (จากข้อ ②)</td>
+                <td class="num is-focus">{{ baht(previewPhysical) }}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td class="rc-sheet__item"><strong>ส่วนต่าง</strong></td>
+                <td
+                  class="num"
+                  :class="{
+                    'is-ok': Math.abs(previewVariance) < 0.005,
+                    'is-bad': Math.abs(previewVariance) >= 0.005,
+                  }"
+                >
+                  <strong>{{ baht(previewVariance) }}</strong>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <p class="rc-caption">ส่วนต่าง = นับรวม − เป้าในระบบ (0 = ตรง)</p>
+
+        <label class="rc-note">
+          <span>หมายเหตุ</span>
           <input
             v-model="form.note"
             class="ui-input"
@@ -695,7 +877,6 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- แถบบันทึกติดล่าง (มือถือ) -->
     <div v-if="report" class="rc-sticky">
       <div class="rc-sticky__meta">
         <strong
@@ -735,7 +916,7 @@ onMounted(() => {
 .rc-page {
   display: flex;
   flex-direction: column;
-  gap: 0.7rem;
+  gap: 0.75rem;
   padding-bottom: 5.5rem;
 }
 
@@ -809,194 +990,345 @@ onMounted(() => {
 .rc-card__title {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 0.25rem 0.65rem;
-  margin-bottom: 0.55rem;
+  gap: 0.35rem 0.65rem;
+  margin-bottom: 0.35rem;
 }
 
 .rc-card__title strong {
   color: #0f172a;
-  font-size: 0.98rem;
+  font-size: 1rem;
 }
 
-.rc-card__title span {
+.rc-card__title > span:not(.rc-badge) {
   color: #64748b;
   font-size: 0.75rem;
 }
 
-.rc-formula {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.35rem 0.45rem;
-  margin: 0 0 0.85rem;
-  padding: 0.7rem 0.75rem;
-  border-radius: 0.75rem;
-  background: #f8fafc;
-}
-
-.rc-formula__part {
-  flex: 1 1 4.5rem;
-  min-width: 4.2rem;
-}
-
-.rc-formula__part span {
-  display: block;
-  font-size: 0.78rem;
+.rc-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.5rem;
+  border-radius: 0.35rem;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 0.7rem;
   font-weight: 700;
-  color: #64748b;
-  margin-bottom: 0.15rem;
 }
 
-.rc-formula__part b {
-  display: block;
-  font-size: 1.1rem;
-  font-weight: 800;
-  color: #0f172a;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-}
-
-.rc-formula__part--result {
-  flex: 1 1 100%;
-  margin-top: 0.25rem;
-  padding-top: 0.45rem;
-  border-top: 1px solid #e2e8f0;
-}
-
-.rc-formula__part--result b {
-  font-size: 1.35rem;
-}
-
-.rc-formula__op {
-  flex: 0 0 auto;
-  font-style: normal;
-  font-size: 1.1rem;
-  font-weight: 800;
-  color: #94a3b8;
-  padding-bottom: 0.1rem;
-  line-height: 1;
+.rc-badge--sys {
+  background: #f1f5f9;
+  color: #475569;
 }
 
 .rc-hint {
-  margin: 0 0 0.45rem;
+  margin: 0 0 0.65rem;
   font-size: 0.8rem;
   color: #64748b;
+  line-height: 1.4;
 }
 
-.rc-hint--gap {
-  margin-top: 0.9rem;
+.rc-hint strong {
+  color: #0f172a;
 }
 
-.rc-hint--warn {
-  margin-top: 0.55rem;
+.rc-caption {
+  margin: 0.55rem 0 0;
+  font-size: 0.75rem;
+  color: #94a3b8;
   font-variant-numeric: tabular-nums;
 }
 
-.rc-hint--warn b {
+.rc-caption--warn {
+  color: #64748b;
+}
+
+.rc-caption--warn b {
   font-weight: 800;
 }
 
-.rc-branch-ton {
+.rc-sub {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.72rem;
+  color: #94a3b8;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* —— มือถือ: ฟอร์มแนวตั้ง —— */
+.rc-m-list {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
 }
 
-.rc-branch-ton__item {
-  padding-bottom: 0.65rem;
-  border-bottom: 1px solid #f1f5f9;
+.rc-m-card {
+  padding: 0.75rem 0.8rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.55rem;
+  background: #fff;
 }
 
-.rc-branch-ton__item:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.rc-branch-ton__head {
+.rc-m-card__head {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
   gap: 0.5rem;
-  margin-bottom: 0.35rem;
+  margin-bottom: 0.25rem;
 }
 
-.rc-branch-ton__head strong {
+.rc-m-card__head strong {
   font-size: 0.95rem;
   color: #0f172a;
 }
 
-.rc-branch-ton__head b {
-  font-size: 1.05rem;
+.rc-m-card__head span {
+  font-size: 0.95rem;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.rc-branch-ton__meta {
-  margin: 0.35rem 0 0;
+.rc-m-card__meta {
+  margin: 0 0 0.55rem;
   font-size: 0.78rem;
   color: #64748b;
   font-variant-numeric: tabular-nums;
 }
 
-.rc-formula--stack {
-  margin-top: 0.85rem;
-}
-
-.rc-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-
-.rc-rows--2 {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-
-.rc-row {
+.rc-m-field {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
   min-width: 0;
 }
 
-.rc-row--note {
-  margin-top: 0.55rem;
-}
-
-.rc-row__label {
+.rc-m-field > span {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.5rem;
-  min-width: 0;
-}
-
-.rc-row__label strong {
-  font-size: 0.92rem;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+  font-weight: 700;
   color: #0f172a;
 }
 
-.rc-row__label span {
-  font-size: 0.78rem;
-  color: #64748b;
+.rc-m-field__hint {
+  font-style: normal;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: #94a3b8;
   font-variant-numeric: tabular-nums;
+}
+
+.rc-m-field .rc-sheet__input {
+  width: 100%;
+  min-height: 2.85rem;
+  font-size: 1.2rem;
+}
+
+.rc-m-group {
+  margin: 0.15rem 0 0;
+  padding: 0.4rem 0.55rem;
+  border-radius: 0.35rem;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.rc-m-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid #f1f5f9;
+  font-variant-numeric: tabular-nums;
+}
+
+.rc-m-kv span {
+  font-size: 0.86rem;
+  color: #475569;
+}
+
+.rc-m-kv b {
+  font-size: 0.95rem;
+  color: #0f172a;
   white-space: nowrap;
 }
 
-.rc-row .ui-input {
-  width: 100%;
-  font-size: 1.25rem;
-  font-weight: 800;
-  min-height: 3rem;
-  font-variant-numeric: tabular-nums;
+.rc-m-kv--sub {
+  margin-top: 0.15rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid #cbd5e1;
+  border-bottom: 1px solid #e2e8f0;
 }
 
-.is-in {
-  color: #047857 !important;
+.rc-m-kv--sub span,
+.rc-m-kv--sub b {
+  font-weight: 800;
+  color: #0f172a;
+}
+
+.rc-m-total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1.25rem;
+  margin-top: 0.15rem;
+  padding: 0.75rem 0.8rem;
+  border-radius: 0.55rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.rc-m-total > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.rc-m-total span {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #64748b;
+}
+
+.rc-m-total b {
+  font-size: 1.15rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #0f172a;
+}
+
+.rc-desktop {
+  display: none;
+}
+
+/* —— ตารางบัญชี (เดสก์ท็อป) —— */
+.rc-sheet-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.55rem;
+}
+
+.rc-sheet {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.rc-sheet th,
+.rc-sheet td {
+  padding: 0.55rem 0.65rem;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 0.86rem;
+  vertical-align: middle;
+}
+
+.rc-sheet th {
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rc-sheet th.rc-sheet__item,
+.rc-sheet td.rc-sheet__item {
+  text-align: left;
+}
+
+.rc-sheet .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rc-sheet tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.rc-sheet tfoot td {
+  background: #f8fafc;
+  border-bottom: 0;
+  border-top: 2px solid #cbd5e1;
+  font-size: 0.92rem;
+}
+
+.rc-sheet__item strong {
+  color: #0f172a;
+}
+
+.rc-sheet__item--indent {
+  padding-left: 1.35rem;
+  color: #334155;
+}
+
+.rc-sheet__group td {
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding-top: 0.4rem;
+  padding-bottom: 0.4rem;
+}
+
+.rc-sheet__subtotal td {
+  background: #f8fafc;
+  border-top: 1px solid #cbd5e1;
+}
+
+.rc-sheet__input-col {
+  width: 8.5rem;
+  background: #eff6ff;
+}
+
+.rc-sheet thead .rc-sheet__input-col {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.rc-sheet__input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.4rem;
+  padding: 0.35rem 0.5rem;
+  font-size: 1.05rem;
+  font-weight: 800;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  background: #fff;
+  border-color: #93c5fd;
+}
+
+.rc-note {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.75rem;
+}
+
+.rc-note span {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.rc-note .ui-input {
+  width: 100%;
+  min-height: 2.5rem;
+}
+
+.is-sys {
+  color: #475569;
 }
 
 .is-out {
@@ -1098,10 +1430,7 @@ onMounted(() => {
   background: #eff6ff;
 }
 
-.rc-month .is-ok {
-  font-weight: 700;
-}
-
+.rc-month .is-ok,
 .rc-month .is-bad {
   font-weight: 700;
 }
@@ -1131,7 +1460,6 @@ onMounted(() => {
   }
 
   .rc-sticky {
-    /* เผื่อ safe area + กันทับเนื้อหา */
     padding-left: max(0.85rem, env(safe-area-inset-left));
     padding-right: max(0.85rem, env(safe-area-inset-right));
   }
@@ -1147,52 +1475,28 @@ onMounted(() => {
     display: table-cell;
   }
 
+  .rc-m-list {
+    display: none;
+  }
+
+  .rc-desktop {
+    display: block;
+  }
+
   .rc-head__nav {
     width: auto;
   }
 
-  .rc-formula__part--result {
-    flex: 1 1 7rem;
-    margin-top: 0;
-    padding-top: 0;
-    border-top: 0;
-    padding-left: 0.55rem;
-    border-left: 1px solid #e2e8f0;
+  .rc-sheet {
+    min-width: 32rem;
   }
 
-  .rc-formula__part--result b {
-    font-size: 1.25rem;
+  .rc-sheet--ledger {
+    min-width: 0;
   }
 
-  .rc-formula--stack .rc-formula__part--result {
-    flex: 1 1 100%;
-    margin-top: 0.25rem;
-    padding-top: 0.45rem;
-    padding-left: 0;
-    border-left: 0;
-    border-top: 1px solid #e2e8f0;
-  }
-
-  .rc-branch-ton {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.75rem 1rem;
-  }
-
-  .rc-branch-ton__item {
-    padding-bottom: 0;
-    border-bottom: 0;
-  }
-
-  .rc-rows,
-  .rc-rows--2 {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.75rem 1rem;
-  }
-
-  .rc-rows--2 {
-    grid-template-columns: 1fr 1fr;
+  .rc-sheet__input-col {
+    width: 10rem;
   }
 
   .rc-sticky {
