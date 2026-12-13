@@ -730,6 +730,16 @@ function lineLabel(e: Entry) {
   return d || e.categoryName || "รายการ";
 }
 
+/** ข้อความที่พนักงานกรอกตอนจ่ายจากลิ้นชัก */
+function drawerDetail(e: Entry) {
+  if (!(e.sourceKey ?? "").startsWith("auto:drawer-exp:")) return "";
+  const note = (e.note || "").trim();
+  if (!note || note === "อัตโนมัติจากค่าใช้จ่ายลิ้นชัก") return "";
+  const desc = (e.description || "").trim();
+  if (desc && note === desc) return "";
+  return note;
+}
+
 function entryTag(e: Entry) {
   if (e.sourceKey?.startsWith("auto:drawer-exp:")) return "ลิ้นชัก";
   if (e.sourceKey?.startsWith("auto:flex:")) return "ประจำ";
@@ -1765,6 +1775,11 @@ function toggleBuckets() {
                       @click="startEdit(e)"
                     >
                       {{ lineLabel(e) }}
+                      <span
+                        v-if="drawerDetail(e)"
+                        class="cb-drawer-detail"
+                        >{{ drawerDetail(e) }}</span
+                      >
                     </button>
                     <button
                       type="button"
@@ -2197,6 +2212,11 @@ function toggleBuckets() {
                                         : 'อัตโนมัติจากระบบ'
                                   "
                                   >{{ entryTag(e) }}</span
+                                >
+                                <span
+                                  v-if="drawerDetail(e)"
+                                  class="cb-drawer-detail"
+                                  >{{ drawerDetail(e) }}</span
                                 >
                               </td>
                               <td
@@ -3078,6 +3098,15 @@ function toggleBuckets() {
   font-size: 0.65rem;
   font-weight: 700;
   vertical-align: middle;
+}
+.cb-drawer-detail {
+  display: block;
+  margin-top: 2px;
+  color: #44403c;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: normal;
 }
 
 .cb-cell {

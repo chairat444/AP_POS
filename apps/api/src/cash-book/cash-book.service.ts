@@ -94,6 +94,18 @@ function isBangkokSunday(day: string) {
   return bangkokWeekday(day) === 0;
 }
 
+/** ข้อความที่พนักงานกรอกตอนจ่ายจากลิ้นชัก — ไม่เก็บข้อความระบบ */
+function drawerDetailNote(
+  note: string | null | undefined,
+  description?: string | null,
+) {
+  const n = String(note ?? "").trim();
+  if (!n || n === "อัตโนมัติจากค่าใช้จ่ายลิ้นชัก") return null;
+  const d = String(description ?? "").trim();
+  if (d && n === d) return null;
+  return n;
+}
+
 /** รายการยอดยกมาในสมุด (สุทธิค้างยกมาต้นเดือน) — ไม่นับเป็นยืมใหม่ */
 function isLoanCarryDescription(description: string | null | undefined) {
   const d = String(description ?? "").trim();
@@ -532,6 +544,7 @@ export class CashBookService {
         branchId: pg.expenses.branchId,
         amount: pg.expenses.amount,
         description: pg.expenses.description,
+        note: pg.expenses.note,
         categoryName: pg.expenseCategories.name,
       })
       .from(pg.expenses)
@@ -557,6 +570,7 @@ export class CashBookService {
           (r.description || "").trim() ||
           r.categoryName ||
           "จ่ายจากลิ้นชัก",
+        note: drawerDetailNote(r.note, r.description),
       }))
       .filter((r) => r.amount > 0);
   }
@@ -586,6 +600,7 @@ export class CashBookService {
       branchId: string | null;
       amount: number;
       description: string;
+      note?: string | null;
     }>;
   }): AutoLine[] {
     const { day, branches, sales, staffPay, drawerExpenses = [] } = opts;
@@ -710,7 +725,7 @@ export class CashBookService {
         branchId: e.branchId,
         amount: e.amount,
         description: e.description,
-        note: "อัตโนมัติจากค่าใช้จ่ายลิ้นชัก",
+        note: e.note?.trim() || null,
       });
     }
 
@@ -786,6 +801,7 @@ export class CashBookService {
     paidFrom: string;
     amount: number;
     description?: string | null;
+    note?: string | null;
     categoryName?: string | null;
     branchId?: string | null;
     spentAt: Date | string;
@@ -819,7 +835,7 @@ export class CashBookService {
         (opts.description || "").trim() ||
         opts.categoryName ||
         "จ่ายจากลิ้นชัก",
-      note: "อัตโนมัติจากค่าใช้จ่ายลิ้นชัก",
+      note: drawerDetailNote(opts.note, opts.description),
     });
     return { ok: true, synced: true };
   }
@@ -1047,6 +1063,7 @@ export class CashBookService {
         branchId: string | null;
         amount: number;
         description: string;
+        note: string | null;
       }>
     >();
     const drawerRows = await this.database.db
@@ -1055,6 +1072,7 @@ export class CashBookService {
         branchId: pg.expenses.branchId,
         amount: pg.expenses.amount,
         description: pg.expenses.description,
+        note: pg.expenses.note,
         categoryName: pg.expenseCategories.name,
         spentAt: pg.expenses.spentAt,
       })
@@ -1084,6 +1102,7 @@ export class CashBookService {
           (r.description || "").trim() ||
           r.categoryName ||
           "จ่ายจากลิ้นชัก",
+        note: drawerDetailNote(r.note, r.description),
       });
     }
 

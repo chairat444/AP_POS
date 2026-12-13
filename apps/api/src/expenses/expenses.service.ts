@@ -269,6 +269,7 @@ export class ExpensesService implements OnModuleInit {
       paidFrom: found.paidFrom,
       amount: found.amount,
       description: found.description,
+      note: found.note,
       categoryName: found.categoryName,
       branchId: found.branchId,
       spentAt: found.spentAt,
@@ -318,6 +319,7 @@ export class ExpensesService implements OnModuleInit {
       paidFrom: found.paidFrom,
       amount: found.amount,
       description: found.description,
+      note: found.note,
       categoryName: found.categoryName,
       branchId: found.branchId,
       spentAt: found.spentAt,
@@ -437,6 +439,7 @@ export class ExpensesService implements OnModuleInit {
         paidFrom: "drawer",
         amount,
         description,
+        note,
         branchId: opts.branchId,
         spentAt,
       });
