@@ -50,6 +50,28 @@ function calcDailyCommission(
 /** ค่าแรงวันอาทิตย์เมื่อมาขาย (บาท) — คอมยังคิดตามเรทของแต่ละคน */
 const SUNDAY_WAGE_BAHT = 800;
 
+/**
+ * รอบที่ปิดแล้วอยู่กับวันที่ปิด (เวลาไทย)
+ * หลุมดินปิดแล้วยังเปิดรอบถัดไปทันที — ยอดวันถัดไปจึงอยู่บนรอบที่เปิดเมื่อคืนก่อน
+ */
+function shiftBusinessDayWhere(from?: Date, to?: Date) {
+  if (!from && !to) return undefined;
+  const closedOnDay = [eq(pg.shifts.status, "closed"), sql`${pg.shifts.closedAt} IS NOT NULL`];
+  const stillOpen = [ne(pg.shifts.status, "closed")];
+  const closedWithoutTime = [eq(pg.shifts.status, "closed"), isNull(pg.shifts.closedAt)];
+  if (from) {
+    closedOnDay.push(gte(pg.shifts.closedAt, from));
+    stillOpen.push(gte(pg.shifts.openedAt, from));
+    closedWithoutTime.push(gte(pg.shifts.openedAt, from));
+  }
+  if (to) {
+    closedOnDay.push(lte(pg.shifts.closedAt, to));
+    stillOpen.push(lte(pg.shifts.openedAt, to));
+    closedWithoutTime.push(lte(pg.shifts.openedAt, to));
+  }
+  return or(and(...closedOnDay), and(...stillOpen), and(...closedWithoutTime));
+}
+
 function isBangkokSunday(day: string) {
   const label = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Bangkok",
@@ -211,8 +233,11 @@ export class ShiftsService {
     if (opts.terminalId)
       conditions.push(eq(pg.shifts.terminalId, opts.terminalId));
     if (opts.status) conditions.push(eq(pg.shifts.status, opts.status));
-    if (opts.from) conditions.push(gte(pg.shifts.openedAt, new Date(opts.from)));
-    if (opts.to) conditions.push(lte(pg.shifts.openedAt, new Date(opts.to)));
+    const inDay = shiftBusinessDayWhere(
+      opts.from ? new Date(opts.from) : undefined,
+      opts.to ? new Date(opts.to) : undefined,
+    );
+    if (inDay) conditions.push(inDay);
 
     const rows = await this.database.db
       .select()
@@ -846,8 +871,8 @@ export class ShiftsService {
         and(
           eq(pg.shifts.staffId, staffId),
           eq(pg.shifts.status, "closed"),
-          gte(pg.shifts.openedAt, start),
-          lte(pg.shifts.openedAt, end),
+          gte(pg.shifts.closedAt, start),
+          lte(pg.shifts.closedAt, end),
         ),
       );
 
@@ -889,8 +914,8 @@ export class ShiftsService {
 
     const shiftConditions = [
       eq(pg.shifts.status, "closed"),
-      gte(pg.shifts.openedAt, from),
-      lte(pg.shifts.openedAt, to),
+      gte(pg.shifts.closedAt, from),
+      lte(pg.shifts.closedAt, to),
     ];
     if (opts.branchId) {
       shiftConditions.push(eq(pg.shifts.branchId, opts.branchId));
@@ -998,7 +1023,7 @@ export class ShiftsService {
         cfg.amountPerStep = num(snap.amountPerStep, cfg.amountPerStep);
       }
 
-      const day = dayFmt.format(row.openedAt);
+      const day = dayFmt.format(row.closedAt ?? row.openedAt);
       if (!byStaffDay.has(staffId)) byStaffDay.set(staffId, new Map());
       const days = byStaffDay.get(staffId)!;
       if (!days.has(day)) {

@@ -5,7 +5,7 @@ import {
   NotFoundException,
   forwardRef,
 } from "@nestjs/common";
-import { and, asc, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { pg } from "@ap-pos/db";
 import { DatabaseService } from "../db/database.service";
@@ -1779,9 +1779,31 @@ export class CashBookService {
     return m?.[1]?.trim() || null;
   }
 
+  /** กะของวันนั้น: ปิดแล้วใช้เวลาปิด · ยังเปิดใช้เวลาเปิด */
+  private shiftsOnBusinessDay(from: Date, to: Date) {
+    return or(
+      and(
+        eq(pg.shifts.status, "closed"),
+        gte(pg.shifts.closedAt, from),
+        lte(pg.shifts.closedAt, to),
+      ),
+      and(
+        ne(pg.shifts.status, "closed"),
+        gte(pg.shifts.openedAt, from),
+        lte(pg.shifts.openedAt, to),
+      ),
+      and(
+        eq(pg.shifts.status, "closed"),
+        isNull(pg.shifts.closedAt),
+        gte(pg.shifts.openedAt, from),
+        lte(pg.shifts.openedAt, to),
+      ),
+    );
+  }
+
   /**
-   * ข้อเท็จจริงจากรอบวันนั้น (Asia/Bangkok ตาม openedAt)
-   * - closeCash ของกะที่ปิดแล้ว
+   * ข้อเท็จจริงจากรอบของวันนั้น (Asia/Bangkok ตามวันปิด ถ้าปิดแล้ว)
+   * - closeCash ของกะที่ปิดในวันนั้น
    * - staffId ที่เปิดรอบ + สาขาที่เปิด (ปิดแล้วทับเปิดค้าง)
    */
   private async loadShiftReconcileFactsForDay(day: string) {
@@ -1795,7 +1817,7 @@ export class CashBookService {
         closeCash: pg.shifts.closeCash,
       })
       .from(pg.shifts)
-      .where(and(gte(pg.shifts.openedAt, from), lte(pg.shifts.openedAt, to)));
+      .where(this.shiftsOnBusinessDay(from, to));
     const byBranch = new Map<string, number>();
     const staffIds = new Set<string>();
     const staffBranch = new Map<string, string>();
@@ -2126,15 +2148,16 @@ export class CashBookService {
     const shiftRows = await this.database.db
       .select({
         openedAt: pg.shifts.openedAt,
+        closedAt: pg.shifts.closedAt,
         staffId: pg.shifts.staffId,
         status: pg.shifts.status,
         closeCash: pg.shifts.closeCash,
       })
       .from(pg.shifts)
       .where(
-        and(
-          gte(pg.shifts.openedAt, new Date(`${from}T00:00:00+07:00`)),
-          lte(pg.shifts.openedAt, new Date(`${to}T23:59:59.999+07:00`)),
+        this.shiftsOnBusinessDay(
+          new Date(`${from}T00:00:00+07:00`),
+          new Date(`${to}T23:59:59.999+07:00`),
         ),
       );
     const closeCashByDay = new Map<string, number>();
@@ -2146,7 +2169,10 @@ export class CashBookService {
       day: "2-digit",
     });
     for (const r of shiftRows) {
-      const d = dayFmt.format(r.openedAt);
+      const d = dayFmt.format(
+        r.status === "closed" && r.closedAt ? r.closedAt : r.openedAt,
+      );
+      if (d < from || d > to) continue;
       const sid = (r.staffId ?? "").trim();
       if (sid) {
         const set = openedStaffByDay.get(d) ?? new Set<string>();

@@ -169,6 +169,16 @@ function fmtAt(iso: string | null | undefined) {
   return `${fmtDate(iso)} ${fmtTime(iso)}`;
 }
 
+function rowWhen(row: ShiftRow) {
+  if (row.status === "closed" && row.closedAt) return row.closedAt;
+  return row.openedAt;
+}
+
+function openedOnOtherDay(row: ShiftRow) {
+  if (row.status !== "closed" || !row.closedAt) return false;
+  return fmtDate(row.openedAt) !== fmtDate(row.closedAt);
+}
+
 function shiftCode(id: string) {
   const m = id.match(/^shift-[^-]+-(.+)$/);
   return m?.[1] || id;
@@ -514,8 +524,8 @@ onMounted(load);
               @click="selectShift(row)"
             >
               <div class="ui-shift__row-main">
-                <strong>{{ fmtTime(row.openedAt) }}</strong>
-                <span>{{ fmtDate(row.openedAt) }}</span>
+                <strong>{{ fmtTime(rowWhen(row)) }}</strong>
+                <span>{{ fmtDate(rowWhen(row)) }}</span>
                 <em :class="row.status === 'closed' ? 'is-closed' : 'is-open'">
                   {{ row.status === "closed" ? "ปิดแล้ว" : "เปิดอยู่" }}
                 </em>
@@ -524,6 +534,10 @@ onMounted(load);
                 <span>{{ row.staffName }}</span>
                 <span>·</span>
                 <span>{{ row.branchName || row.branchId }}</span>
+                <template v-if="openedOnOtherDay(row)">
+                  <span>·</span>
+                  <span>เปิด {{ fmtDate(row.openedAt) }} {{ fmtTime(row.openedAt) }}</span>
+                </template>
               </div>
               <div class="ui-shift__row-foot">
                 <span>

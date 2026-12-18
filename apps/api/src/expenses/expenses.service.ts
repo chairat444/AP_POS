@@ -6,7 +6,7 @@ import {
   OnModuleInit,
   forwardRef,
 } from "@nestjs/common";
-import { and, asc, desc, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { pg } from "@ap-pos/db";
 import { DatabaseService } from "../db/database.service";
@@ -585,8 +585,24 @@ export class ExpensesService implements OnModuleInit {
 
     // ส่งเงินเข้าสำนักงาน จาก cash moves ในกะ (ไม่ใช่ค่าใช้จ่าย)
     const shiftConds = [
-      gte(pg.shifts.openedAt, start),
-      lte(pg.shifts.openedAt, end),
+      or(
+        and(
+          eq(pg.shifts.status, "closed"),
+          gte(pg.shifts.closedAt, start),
+          lte(pg.shifts.closedAt, end),
+        ),
+        and(
+          ne(pg.shifts.status, "closed"),
+          gte(pg.shifts.openedAt, start),
+          lte(pg.shifts.openedAt, end),
+        ),
+        and(
+          eq(pg.shifts.status, "closed"),
+          isNull(pg.shifts.closedAt),
+          gte(pg.shifts.openedAt, start),
+          lte(pg.shifts.openedAt, end),
+        ),
+      ),
     ];
     if (opts.branchId) shiftConds.push(eq(pg.shifts.branchId, opts.branchId));
     const shiftRows = await this.database.db
